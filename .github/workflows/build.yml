@@ -9,6 +9,15 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform to build (manual runs default to Windows only)"
+        type: choice
+        options:
+          - windows
+          - macos
+          - both
+        default: windows
 
 permissions:
   contents: write
@@ -27,6 +36,12 @@ jobs:
             name: Windows
           - os: macos-latest
             name: macOS
+    # Push/tag: both OS. Manual dispatch: respect platform input (default Windows).
+    if: |
+      github.event_name != 'workflow_dispatch' ||
+      inputs.platform == 'both' ||
+      (inputs.platform == 'windows' && matrix.name == 'Windows') ||
+      (inputs.platform == 'macos' && matrix.name == 'macOS')
     runs-on: ${{ matrix.os }}
     defaults:
       run:
