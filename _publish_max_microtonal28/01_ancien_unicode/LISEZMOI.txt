@@ -1,0 +1,16 @@
+CLAVIER 28-EDO — version ANCIENNE (Unicode / caractère)
+=======================================================
+
+Ouvrir :
+  clavier de microtonal 1.3 28E.maxpat
+
+Cette version compare le code Unicode du caractère frappé
+(4e sortie de [key] dans mt.key). Elle fonctionne tant que
+l'ordinateur envoie exactement les mêmes codes (ex. É=201).
+
+Limite :
+  Sur un autre Mac, ou avec une autre méthode de saisie,
+  é/É, è/È, ç/Ç, à/À, ù/Ù peuvent changer → touches « mortes ».
+
+Pour un usage multi-machines, préférer :
+  ../02_stable_position/clavier de microtonal 1.3 28E.stable.maxpat

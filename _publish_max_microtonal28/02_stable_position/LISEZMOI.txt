@@ -1,0 +1,8 @@
+clavier de microtonal 1.3 28E.stable.maxpat
+
+Réglages Système → Clavier → Répétition des touches : Désactivé
+
+Après Build (standalone) :
+  Les arguments dans mt.key.stable ne sont PAS éditables.
+  Utiliser les cases jaunes (POSITION) et les Hz à côté.
+  Build avec Presentation Mode (déjà openinpresentation=1).
