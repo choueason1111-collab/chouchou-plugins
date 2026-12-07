@@ -1,5 +1,5 @@
 /*
-  Per-echo FX for chouchouDelay: spectral Gate, spectral Comp (boost+GR), Insert host helpers.
+  Per-echo helpers for chouchouDelay (legacy Gate/Comp/Insert kept for state only).
 */
 
 #pragma once

@@ -82,6 +82,10 @@ namespace
             setParam (p, Proc::idPitch (e), 0.0f);
             setParam (p, Proc::idFine (e), 0.0f);
             setParam (p, Proc::idOffset (e), 0.0f);
+            setParam (p, Proc::idTimeMs (e), (float) (e * 250));
+            setParam (p, Proc::idFeedback (e), 0.0f);
+            setParam (p, Proc::idLowCut (e), 20.0f);
+            setParam (p, Proc::idHighCut (e), 20000.0f);
             setParam (p, Proc::idGateOn (e), 0.0f);
             setParam (p, Proc::idCompOn (e), 0.0f);
             setParam (p, Proc::idInsBypass (e), 0.0f);
@@ -164,14 +168,19 @@ namespace
         setParam (p, "interval", intervalSec);
         setParam (p, "decay", decaySec);
         setParam (p, "mix", mixPct);
+        setParam (p, "tempoMode", 0.0f);
+        // Manual mode uses per-echo timeMs; mirror the old n*interval spacing.
+        for (int e = 1; e <= Proc::kMaxEchoes; ++e)
+            setParam (p, Proc::idTimeMs (e), (float) juce::jmax (Proc::kMinTimeMs, (double) e * (double) intervalSec * 1000.0));
     }
 
-    /** Near-live wet path: 1-sample interval, 100% mix, long decay. */
+    /** Near-live wet path: ~1-sample delay, 100% mix, long decay. */
     void configureNearLive (Proc& p)
     {
         configure (p, 1, (float) (1.0 / kSr), 60.0f, 100.0f);
         setParam (p, Proc::idOn (1), 1.0f);
         setParam (p, Proc::idLevel (1), 0.0f);
+        setParam (p, Proc::idTimeMs (1), (float) (1000.0 / kSr));
     }
 
     // Renders `input` (fed to both channels) and returns channel 0 and channel 1.
@@ -373,12 +382,13 @@ int main()
         setParam (p, Proc::idOffset (3), pct);
         p.prepareToPlay (kSr, kBs);
         auto out = render (p, impulse (150000));
-        const size_t expectPos = pct > 0 ? 144480 : 143520;
+        // Manual: seconds = timeMs/1000 * (1 + offset%/100); timeMs=3000 for echo 3.
+        const size_t expectPos = pct > 0 ? 145440 : 142560;
         size_t peak = 100000;
         for (size_t i = 100000; i < out.size(); ++i) if (std::abs (out[i]) > std::abs (out[peak])) peak = i;
         expect (peak == expectPos && std::abs (out[144000]) < 1.0e-7f,
-                "Echo 3 offset " + num (pct, 1) + "% of 1 s lands at " + std::to_string (expectPos),
-                "peak=" + std::to_string (peak));
+                "Echo 3 offset " + num (pct, 1) + "% of Manual time lands at " + std::to_string (expectPos),
+                "peak=" + std::to_string (peak) + " delay=" + num (p.getEchoDelaySamples (3), 1));
         expect (std::abs (out[48000] - expectedDecay (48000.0, 60.0)) < 1.0e-5f
                     && std::abs (out[96000] - expectedDecay (96000.0, 60.0)) < 1.0e-5f,
                 "Echoes 1 and 2 unaffected by echo 3 offset",
@@ -614,11 +624,10 @@ int main()
         Proc p;
         configure (p, 3, 0.25f, 60.0f, 100.0f);
         setParam (p, "tempoMode", 2.0f);
-        p.tapTempo();
-        juce::Thread::sleep (500);
-        p.tapTempo();
+        p.tapTempoAt (10000);
+        p.tapTempoAt (10500);
         p.prepareToPlay (kSr, kBs);
-        expect (std::abs (p.getTapBpm() - 120.0f) < 8.0f, "Two taps 500 ms apart read about 120 BPM",
+        expect (std::abs (p.getTapBpm() - 120.0f) < 0.01f, "Two taps 500 ms apart read exactly 120 BPM",
                 num (p.getTapBpm(), 1) + " BPM");
         setParam (p, Proc::idRhythm (1), 1.0f);
         setParam (p, Proc::idRhythmCount (1), 1.0f);
@@ -700,6 +709,41 @@ int main()
         expect (p.isEchoGateOn (1) && ! p.isEchoGateOn (2), "gateOn flags per echo");
         expect (p.getFxLatencySamples() >= 512, "Gate reports FFT latency",
                 "lat=" + std::to_string (p.getFxLatencySamples()));
+    }
+    {
+        // Real isolation: the same quiet tone is gated on echo 1 and untouched on echo 2.
+        Proc p;
+        configure (p, 2, 0.5f, 60.0f, 100.0f);
+        setParam (p, Proc::idGateOn (1), 1.0f);
+        setParam (p, "gateAmt", 6.0f);
+        setParam (p, "gateThresh", -30.0f);
+        setParam (p, "gateAtk", 0.0f);
+        setParam (p, "gateRel", 0.0f);
+        setParam (p, "gateMix", 1.0f);
+        setParam (p, "gateAutoGain", 0.0f);
+        setParam (p, "gateFft", 0.0f);
+        const size_t N = 96000;
+        const auto tone = sine (N, 1000.0f, juce::Decibels::decibelsToGain (-50.0f));
+
+        setParam (p, Proc::idOn (2), 0.0f);
+        p.prepareToPlay (kSr, kBs);
+        auto only1 = render (p, tone);
+        const float db1 = juce::Decibels::gainToDecibels (rmsOf (only1, 60000, N), -120.0f);
+
+        Proc q;
+        configure (q, 2, 0.5f, 60.0f, 100.0f);
+        setParam (q, Proc::idGateOn (1), 1.0f);
+        setParam (q, "gateAmt", 6.0f);
+        setParam (q, "gateThresh", -30.0f);
+        setParam (q, "gateAtk", 0.0f);
+        setParam (q, "gateRel", 0.0f);
+        setParam (q, "gateFft", 0.0f);
+        setParam (q, Proc::idOn (1), 0.0f);
+        q.prepareToPlay (kSr, kBs);
+        auto only2 = render (q, tone);
+        const float db2 = juce::Decibels::gainToDecibels (rmsOf (only2, 60000, N), -120.0f);
+        expect (db1 < -56.0f, "Gate on echo 1 attenuates its quiet tone", "echo1=" + num (db1, 1) + " dB");
+        expect (db2 > -55.5f && db2 < -53.0f, "Echo 2 without gate is untouched (-53 dB rms - 1.3 dB decay)", "echo2=" + num (db2, 1) + " dB");
     }
 
     // -------------------------------------------------------------------------
@@ -967,6 +1011,528 @@ int main()
                     finite = false;
         }
         expect (finite, "No NaN/Inf while sweeping Gate/Comp params");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[FX13] Latency follows the on/off switches and adds up in series\n";
+    {
+        Proc p;
+        configure (p, 2, 0.1f, 60.0f, 100.0f);
+        setParam (p, "gateFft", 0.0f);
+        setParam (p, "compFft", 0.0f);
+        p.prepareToPlay (kSr, kBs);
+        expect (p.getFxLatencySamples() == 0, "no FX = no latency");
+        setParam (p, Proc::idGateOn (1), 1.0f);
+        render (p, impulse (1024));
+        expect (p.getFxLatencySamples() == 512, "Gate switched on after prepare is picked up", std::to_string (p.getFxLatencySamples()));
+        setParam (p, Proc::idCompOn (1), 1.0f);
+        render (p, impulse (1024));
+        expect (p.getFxLatencySamples() == 1024, "Gate + Comp on the same echo add their latencies", std::to_string (p.getFxLatencySamples()));
+        setParam (p, Proc::idGateOn (1), 0.0f);
+        setParam (p, Proc::idCompOn (1), 0.0f);
+        render (p, impulse (1024));
+        expect (p.getFxLatencySamples() == 0, "latency returns to 0 when FX are switched off");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[FX14] Echoes with and without FX stay aligned\n";
+    {
+        Proc p;
+        configure (p, 2, 0.1f, 60.0f, 100.0f);
+        setParam (p, "gateFft", 0.0f);
+        setParam (p, Proc::idGateOn (1), 1.0f);
+        setParam (p, "gateAmt", 0.0f);
+        setParam (p, "gateMix", 1.0f);
+        setParam (p, "mix", 50.0f);
+        p.prepareToPlay (kSr, kBs);
+        auto out = render (p, impulse (16000));
+        const int lat = p.getFxLatencySamples();
+        auto peakIn = [&] (int from, int to)
+        {
+            int best = from;
+            for (int i = from; i < to; ++i)
+                if (std::abs (out[(size_t) i]) > std::abs (out[(size_t) best])) best = i;
+            return best;
+        };
+        expect (lat == 512, "reported latency = Gate FFT", std::to_string (lat));
+        const int dryPeak = peakIn (0, 2000);
+        const int e1 = peakIn (4000, 7000);
+        const int e2 = peakIn (9000, 12000);
+        expect (dryPeak == lat, "dry is delayed by the reported latency", "dry at " + std::to_string (dryPeak));
+        expect (e1 == 4800 + lat, "echo with Gate lands at 100 ms + latency", "e1 at " + std::to_string (e1));
+        expect (e2 == 9600 + lat, "echo without FX is delayed to match (200 ms + latency)", "e2 at " + std::to_string (e2));
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[FX15] Insert latency is reported and compensated\n";
+    {
+        Proc p;
+        configure (p, 2, 0.1f, 60.0f, 100.0f);
+        p.prepareToPlay (kSr, kBs);
+        auto plug = std::make_shared<TestGainPlugin>();
+        plug->gain = 1.0f;
+        plug->setLatencySamples (100);
+        p.setEchoInsertForTest (1, plug);
+        render (p, impulse (1024));
+        expect (p.getFxLatencySamples() == 100, "Insert latency is reported", std::to_string (p.getFxLatencySamples()));
+        p.setEchoInsertBypassed (1, true);
+        render (p, impulse (1024));
+        expect (p.getFxLatencySamples() == 0, "Bypassed insert adds no latency");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[FX16] Gate / Comp / Insert do not break feedback or mono\n";
+    {
+        Proc p;
+        configure (p, 2, 0.1f, 60.0f, 100.0f);
+        setParam (p, Proc::idFeedback (1), 0.5f);
+        setParam (p, Proc::idGateOn (1), 1.0f);
+        setParam (p, Proc::idCompOn (2), 1.0f);
+        setParam (p, "gateAmt", 0.0f);
+        setParam (p, "gateFft", 0.0f);
+        setParam (p, "compFft", 0.0f);
+        p.prepareToPlay (kSr, kBs);
+        const auto in = sine ((size_t) kSr * 2, 330.0f, 0.3f);
+        auto out = render (p, in);
+        bool finite = true;
+        for (auto v : out) finite = finite && std::isfinite (v);
+        expect (finite, "finite with feedback + Gate + Comp");
+
+        Proc m;
+        configure (m, 1, 0.1f, 60.0f, 100.0f);
+        setParam (m, Proc::idGateOn (1), 1.0f);
+        setParam (m, "gateFft", 0.0f);
+        auto layout = m.getBusesLayout();
+        layout.getChannelSet (true, 0) = juce::AudioChannelSet::mono();
+        layout.getChannelSet (false, 0) = juce::AudioChannelSet::mono();
+        m.setBusesLayout (layout);
+        m.prepareToPlay (kSr, kBs);
+        juce::AudioBuffer<float> buf (1, 8000);
+        buf.clear();
+        buf.setSample (0, 0, 1.0f);
+        juce::MidiBuffer midi;
+        m.processBlock (buf, midi);
+        bool fin = true;
+        for (int i = 0; i < 8000; ++i) fin = fin && std::isfinite (buf.getSample (0, i));
+        expect (fin, "mono + Gate finite");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[FX17] A real Audio Unit (Apple AULowpass) loaded as an echo insert\n";
+    {
+        Proc p;
+        configure (p, 1, 0.1f, 60.0f, 100.0f);
+        p.prepareToPlay (kSr, kBs);
+        const size_t N = 48000;
+        const auto tone = sine (N, 15000.0f, 0.5f);
+        auto base = render (p, tone);
+        const float baseRms = rmsOf (base, N / 2, N);
+
+        juce::OwnedArray<juce::PluginDescription> found;
+        for (auto* fmt : p.getFormatManager().getFormats())
+            if (fmt->getName() == "AudioUnit")
+                fmt->findAllTypesForFile (found, "AudioUnit:Effects/aufx,lpas,appl");
+        if (found.isEmpty())
+            expect (false, "Apple AULowpass can be found on this Mac");
+        else
+        {
+            juce::String error;
+            const bool loaded = p.loadEchoInsertBlocking (1, *found[0], error);
+            expect (loaded, "loadEchoInsertBlocking loads the AU", error.toStdString());
+            if (loaded)
+            {
+                expect (p.isEchoInsertLoaded (1) && p.getEchoInsertName (1).isNotEmpty(), "Insert slot reports the plug-in name",
+                        p.getEchoInsertName (1).toStdString());
+                auto withAu = render (p, tone);
+                bool finite = true;
+                for (auto v : withAu) finite = finite && std::isfinite (v);
+                const float auRms = rmsOf (withAu, N / 2, N);
+                expect (finite && auRms < baseRms * 0.5f, "AU low-pass really processes the echo (15 kHz drops)",
+                        "base=" + num (baseRms, 4) + " au=" + num (auRms, 4));
+
+                juce::MemoryBlock state;
+                p.getStateInformation (state);
+                p.clearEchoInsert (1);
+                expect (! p.isEchoInsertLoaded (1), "Clear removes the AU");
+                auto cleared = render (p, tone);
+                expect (std::abs (rmsOf (cleared, N / 2, N) - baseRms) < 0.02f, "Echo is back to normal after Clear");
+
+                // state restore re-creates the AU asynchronously (needs the message loop)
+                Proc q;
+                q.prepareToPlay (kSr, kBs);
+                q.setStateInformation (state.getData(), (int) state.getSize());
+                const auto t0 = juce::Time::getMillisecondCounter();
+                while (! q.isEchoInsertLoaded (1) && juce::Time::getMillisecondCounter() - t0 < 5000)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+                expect (q.isEchoInsertLoaded (1), "State restore brings the AU back on echo 1");
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[INST] The installed VST3 and AU load in a host and echo correctly\n";
+    {
+        juce::AudioPluginFormatManager fm;
+        juce::addDefaultFormatsToManager (fm);
+        const auto vst3 = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                              .getChildFile ("Library/Audio/Plug-Ins/VST3/chouchouDelay.vst3");
+        struct Item { juce::String format, id; };
+        const Item items[] = { { "VST3", vst3.getFullPathName() }, { "AudioUnit", "AudioUnit:Effects/aufx,cDly,ChoU" } };
+        for (const auto& item : items)
+        {
+            juce::AudioPluginFormat* fmt = nullptr;
+            for (auto* f : fm.getFormats()) if (f->getName() == item.format) fmt = f;
+            juce::OwnedArray<juce::PluginDescription> found;
+            if (fmt != nullptr)
+                fmt->findAllTypesForFile (found, item.id);
+            expect (! found.isEmpty(), "installed " + item.format.toStdString() + " is found and scans");
+            if (found.isEmpty())
+                continue;
+            juce::String err;
+            auto inst = fm.createPluginInstance (*found[0], kSr, kBs, err);
+            expect (inst != nullptr, "installed " + item.format.toStdString() + " instantiates", err.toStdString());
+            if (inst == nullptr)
+                continue;
+            inst->setPlayConfigDetails (2, 2, kSr, kBs);
+            inst->prepareToPlay (kSr, kBs);
+            auto setP = [&] (const juce::String& name, const juce::String& text)
+            {
+                for (auto* par : inst->getParameters())
+                    if (par->getName (64) == name) par->setValue (par->getValueForText (text));
+            };
+            setP ("Mix", "100");
+            setP ("Echo 1 Time", "100 ms");
+            setP ("Echo Count", "1");
+            setP ("Echo 1 Level", "0");
+            juce::AudioBuffer<float> buf (2, 12000);
+            buf.clear();
+            buf.setSample (0, 0, 1.0f);
+            buf.setSample (1, 0, 1.0f);
+            juce::MidiBuffer midi;
+            for (int start = 0; start < 12000; start += kBs)
+            {
+                const int n = std::min (kBs, 12000 - start);
+                juce::AudioBuffer<float> blk (buf.getArrayOfWritePointers(), 2, start, n);
+                inst->processBlock (blk, midi);
+            }
+            expect (buf.getSample (0, 4800) > 0.5f && std::abs (buf.getSample (0, 100)) < 1.0e-4f,
+                    "installed " + item.format.toStdString() + " echoes at 100 ms",
+                    "echo=" + num (buf.getSample (0, 4800)));
+            inst->releaseResources();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[D0] Per-echo delay params exist; latency 0\n";
+    {
+        Proc p;
+        for (int e = 1; e <= 2; ++e)
+        {
+            expect (p.getAPVTS().getParameter (Proc::idTimeMs (e)) != nullptr, "timeMs param exists");
+            expect (p.getAPVTS().getParameter (Proc::idFeedback (e)) != nullptr, "feedback param exists");
+            expect (p.getAPVTS().getParameter (Proc::idLowCut (e)) != nullptr, "lowCut param exists");
+            expect (p.getAPVTS().getParameter (Proc::idHighCut (e)) != nullptr, "highCut param exists");
+        }
+        p.prepareToPlay (kSr, kBs);
+        expect (p.getLatencySamples() == 0 && p.getFxLatencySamples() == 0,
+                "Host/FX latency 0 without insert plugins");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[D1] Manual timeMs sets echo delay position\n";
+    {
+        Proc p;
+        configure (p, 1, 0.25f, 60.0f, 100.0f);
+        setParam (p, Proc::idTimeMs (1), 100.0f); // 100 ms
+        p.prepareToPlay (kSr, kBs);
+        expect (std::abs (p.getEchoTimeMs (1) - 100.0f) < 0.2f, "timeMs param is 100");
+        const size_t k = (size_t) std::llround (0.1 * kSr);
+        auto out = render (p, impulse (20000));
+        expect (out[k] > 0.5f, "Impulse appears at 100 ms", "o=" + num (out[k]));
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[D2] Feedback raises late energy\n";
+    {
+        Proc p;
+        configure (p, 1, 0.05f, 60.0f, 100.0f);
+        setParam (p, Proc::idTimeMs (1), 50.0f);
+        setParam (p, Proc::idFeedback (1), 0.0f);
+        p.prepareToPlay (kSr, kBs);
+        auto dryFb = render (p, impulse (48000));
+        const size_t lateFrom = (size_t) (0.2 * kSr);
+        const float e0 = rmsOf (dryFb, lateFrom, dryFb.size());
+
+        setParam (p, Proc::idFeedback (1), 0.6f);
+        auto wetFb = render (p, impulse (48000));
+        const float e1 = rmsOf (wetFb, lateFrom, wetFb.size());
+        expect (e1 > e0 * 1.5f, "Feedback increases late energy",
+                "e0=" + num (e0, 6) + " e1=" + num (e1, 6));
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[D3] LowCut / HighCut shape echo spectrum\n";
+    {
+        Proc p;
+        configure (p, 1, 0.02f, 60.0f, 100.0f);
+        setParam (p, Proc::idTimeMs (1), 20.0f);
+        setParam (p, Proc::idLowCut (1), 20.0f);
+        setParam (p, Proc::idHighCut (1), 20000.0f);
+        p.prepareToPlay (kSr, kBs);
+        const size_t N = 48000;
+        auto lowOpen = render (p, sine (N, 80.0f, 0.3f));
+        const float lowOpenRms = rmsOf (lowOpen, N / 2, N);
+
+        setParam (p, Proc::idLowCut (1), 800.0f);
+        auto lowCut = render (p, sine (N, 80.0f, 0.3f));
+        const float lowCutRms = rmsOf (lowCut, N / 2, N);
+        expect (lowCutRms < lowOpenRms * 0.5f, "LowCut attenuates 80 Hz",
+                "open=" + num (lowOpenRms, 4) + " cut=" + num (lowCutRms, 4));
+
+        setParam (p, Proc::idLowCut (1), 20.0f);
+        setParam (p, Proc::idHighCut (1), 20000.0f);
+        auto highOpen = render (p, sine (N, 8000.0f, 0.3f));
+        const float highOpenRms = rmsOf (highOpen, N / 2, N);
+        setParam (p, Proc::idHighCut (1), 2000.0f);
+        auto highCut = render (p, sine (N, 8000.0f, 0.3f));
+        const float highCutRms = rmsOf (highCut, N / 2, N);
+        expect (highCutRms < highOpenRms * 0.5f, "HighCut attenuates 8 kHz",
+                "open=" + num (highOpenRms, 4) + " cut=" + num (highCutRms, 4));
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[D4] tapEchoTime averages click intervals into timeMs\n";
+    {
+        Proc p;
+        configure (p, 1, 0.25f, 60.0f, 100.0f);
+        p.prepareToPlay (kSr, kBs);
+        p.tapEchoTimeAt (1, 5000);   // arms the clock
+        p.tapEchoTimeAt (1, 5500);
+        p.tapEchoTimeAt (1, 6000);
+        const float ms = p.getEchoTimeMs (1);
+        expect (std::abs (ms - 500.0f) < 0.5f, "tapEchoTime sets timeMs to exactly 500 ms",
+                "timeMs=" + num (ms, 1));
+        expect (p.getEchoTapMs (1) > 0.0f, "getEchoTapMs reports last average");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E1] Tap history restarts after a pause\n";
+    {
+        Proc p;
+        configure (p, 1, 0.25f, 60.0f, 100.0f);
+        p.tapTempoAt (1000);
+        p.tapTempoAt (1500);
+        expect (std::abs (p.getTapBpm() - 120.0f) < 0.01f, "500 ms taps = 120 BPM");
+        p.tapTempoAt (5000);   // > 2 s pause: new measurement
+        p.tapTempoAt (5400);
+        p.tapTempoAt (5800);
+        expect (std::abs (p.getTapBpm() - 150.0f) < 0.01f, "after a pause only the new 400 ms taps count (150 BPM)",
+                num (p.getTapBpm(), 2));
+        p.tapTempoAt (5810);   // double click (< 50 ms) is ignored and restarts
+        p.tapTempoAt (6210);
+        expect (std::abs (p.getTapBpm() - 150.0f) < 0.01f, "tap interval history stays consistent");
+
+        for (int i = 0; i < 12; ++i)
+            p.tapEchoTimeAt (2, 100000 + 250 * i);
+        expect (std::abs (p.getEchoTimeMs (2) - 250.0f) < 0.5f, "echo tap: 250 ms", num (p.getEchoTimeMs (2), 2));
+        p.tapEchoTimeAt (2, 200000);
+        p.tapEchoTimeAt (2, 200800);
+        p.tapEchoTimeAt (2, 201600);
+        expect (std::abs (p.getEchoTimeMs (2) - 800.0f) < 0.5f, "echo tap restarts after a pause (800 ms)",
+                num (p.getEchoTimeMs (2), 2));
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E2] Interval macro spaces every echo at n x Interval\n";
+    {
+        Proc p;
+        configure (p, 4, 0.25f, 60.0f, 100.0f);
+        setParam (p, "interval", 0.1f);
+        p.applyIntervalToEchoTimes();
+        p.prepareToPlay (kSr, kBs);
+        bool ok = true;
+        for (int e = 1; e <= 4; ++e)
+            ok = ok && std::abs (p.getEchoDelaySamples (e) - e * 4800.0) < 1.0;
+        expect (ok, "echo n sits at n x 100 ms");
+        setParam (p, "interval", 4.0f);
+        p.applyIntervalToEchoTimes();
+        expect (std::abs (p.getEchoTimeMs (3) - 10000.0f) < 1.0f, "times are clamped to 10 s", num (p.getEchoTimeMs (3), 1));
+        auto out = render (p, impulse (2000));
+        bool finite = true;
+        for (auto v : out) finite = finite && std::isfinite (v);
+        expect (finite, "finite output after the macro");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E3] Feedback loop with more than unity gain stays bounded\n";
+    {
+        Proc p;
+        configure (p, 8, 0.05f, 60.0f, 100.0f);
+        for (int e = 1; e <= 8; ++e)
+        {
+            setParam (p, Proc::idFeedback (e), Proc::kMaxFeedback);
+            setParam (p, Proc::idLevel (e), 6.0f);
+        }
+        p.prepareToPlay (kSr, kBs);
+        std::mt19937 rng (7);
+        std::uniform_real_distribution<float> u (-0.5f, 0.5f);
+        std::vector<float> noise ((size_t) (kSr * 6));
+        for (auto& v : noise) v = u (rng);
+        auto out = render (p, noise);
+        bool finite = true;
+        double mx = 0.0;
+        for (auto v : out) { finite = finite && std::isfinite (v); mx = std::max (mx, (double) std::abs (v)); }
+        expect (finite && mx < 60.0, "8 echoes, fb 95%, +6 dB, 6 s of noise: finite and bounded", "max=" + num (mx, 3));
+        // (the loop is limited to +-2 per sample; 8 echoes at +6 dB sum to a loud but finite signal)
+        // And it must decay once the input stops.
+        std::vector<float> silence ((size_t) (kSr * 1));
+        auto after = render (p, silence);
+        bool fin2 = true;
+        for (auto v : after) fin2 = fin2 && std::isfinite (v);
+        expect (fin2, "finite while the loop rings out");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E4] Tail length grows with feedback\n";
+    {
+        Proc p;
+        configure (p, 1, 0.25f, 60.0f, 100.0f);
+        p.prepareToPlay (kSr, kBs);
+        const double t0 = p.getTailLengthSeconds();
+        setParam (p, Proc::idFeedback (1), 0.5f);
+        const double t1 = p.getTailLengthSeconds();
+        expect (t1 > t0 + 1.0 && t1 <= 60.1, "feedback 50% lengthens the reported tail",
+                num (t0, 2) + " -> " + num (t1, 2) + " s");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E5] Mono bus works\n";
+    {
+        Proc p;
+        configure (p, 1, 0.1f, 60.0f, 100.0f);
+        setParam (p, Proc::idFeedback (1), 0.5f);
+        auto layout = p.getBusesLayout();
+        layout.getChannelSet (true, 0) = juce::AudioChannelSet::mono();
+        layout.getChannelSet (false, 0) = juce::AudioChannelSet::mono();
+        expect (p.setBusesLayout (layout), "mono -> mono accepted");
+        p.prepareToPlay (kSr, kBs);
+        juce::AudioBuffer<float> buf (1, 12000);
+        buf.clear();
+        buf.setSample (0, 0, 1.0f);
+        juce::MidiBuffer midi;
+        p.processBlock (buf, midi);
+        const float e1 = buf.getSample (0, 4800);
+        const float e2 = buf.getSample (0, 9600);
+        expect (e1 > 0.5f, "mono echo at 100 ms", "e1=" + num (e1));
+        expect (e2 > 0.2f * e1 && e2 < 0.8f * e1, "mono feedback repeat at 200 ms is about half", "e2=" + num (e2));
+        auto bad = p.getBusesLayout();
+        bad.getChannelSet (true, 0) = juce::AudioChannelSet::mono();
+        bad.getChannelSet (false, 0) = juce::AudioChannelSet::stereo();
+        expect (! p.checkBusesLayoutSupported (bad), "mono -> stereo is rejected");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E6] State round-trip keeps every per-echo setting\n";
+    {
+        Proc p;
+        configure (p, 5, 0.25f, 7.0f, 40.0f);
+        setParam (p, "tempoMode", 2.0f);
+        for (int e = 1; e <= 5; ++e)
+        {
+            setParam (p, Proc::idTimeMs (e), 100.0f + 37.0f * (float) e);
+            setParam (p, Proc::idFeedback (e), 0.1f * (float) e);
+            setParam (p, Proc::idLowCut (e), 100.0f + 50.0f * (float) e);
+            setParam (p, Proc::idHighCut (e), 15000.0f - 500.0f * (float) e);
+            setParam (p, Proc::idPan (e), -1.0f + 0.4f * (float) (e - 1));
+            setParam (p, Proc::idPitch (e), (float) (e - 3));
+            setParam (p, Proc::idRhythm (e), (float) (e % 6));
+            setParam (p, Proc::idTuplet (e), (float) (e % 5));
+            setParam (p, Proc::idRhythmCount (e), (float) (e + 2));
+            setParam (p, Proc::idOffset (e), 2.0f * (float) e);
+            setParam (p, Proc::idOn (e), e == 4 ? 0.0f : 1.0f);
+        }
+        p.prepareToPlay (kSr, kBs);
+        juce::MemoryBlock state;
+        p.getStateInformation (state);
+
+        Proc q;
+        q.prepareToPlay (kSr, kBs);
+        q.setStateInformation (state.getData(), (int) state.getSize());
+        bool same = true;
+        for (const auto& param : p.getParameters())
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (param))
+                if (auto* o = q.getAPVTS().getParameter (r->paramID))
+                    if (std::abs (o->getValue() - r->getValue()) > 1.0e-4f)
+                    {
+                        same = false;
+                        std::cout << "        differs: " << r->paramID << "\n";
+                    }
+        expect (same, "all parameters restored");
+        expect (q.getTempoMode() == 2 && q.getEchoCount() == 5, "tempo mode and echo count restored");
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E7] Output does not depend on the host block size\n";
+    {
+        auto renderWith = [] (int block)
+        {
+            Proc p;
+            configure (p, 3, 0.07f, 4.0f, 60.0f);
+            setParam (p, Proc::idFeedback (1), 0.4f);
+            setParam (p, Proc::idPan (2), 0.5f);
+            setParam (p, Proc::idPitch (3), 7.0f);
+            setParam (p, Proc::idLowCut (1), 300.0f);
+            p.prepareToPlay (kSr, block);
+            const auto in = sine ((size_t) kSr, 440.0f, 0.4f);
+            std::vector<float> out (in.size());
+            juce::MidiBuffer midi;
+            for (size_t start = 0; start < in.size(); start += (size_t) block)
+            {
+                const int n = (int) std::min ((size_t) block, in.size() - start);
+                juce::AudioBuffer<float> b (2, n);
+                for (int i = 0; i < n; ++i) { b.setSample (0, i, in[start + (size_t) i]); b.setSample (1, i, in[start + (size_t) i]); }
+                p.processBlock (b, midi);
+                for (int i = 0; i < n; ++i) out[start + (size_t) i] = b.getSample (0, i);
+            }
+            return out;
+        };
+        const auto a = renderWith (512);
+        double worst = 0.0;
+        for (int block : { 1, 7, 64, 480, 4096 })
+        {
+            const auto b = renderWith (block);
+            double d = 0.0;
+            for (size_t i = 0; i < a.size(); ++i) d = std::max (d, (double) std::abs (a[i] - b[i]));
+            worst = std::max (worst, d);
+        }
+        expect (worst < 1.0e-4, "blocks of 1, 7, 64, 480 and 4096 give the same audio as 512", "max diff=" + num (worst, 8));
+    }
+
+    // -------------------------------------------------------------------------
+    std::cout << "\n[E8] Other sample rates\n";
+    for (double sr : { 44100.0, 88200.0, 96000.0 })
+    {
+        Proc p;
+        configure (p, 2, 0.1f, 60.0f, 100.0f);
+        p.prepareToPlay (sr, 256);
+        const int expected = (int) std::llround (0.1 * sr);
+        juce::AudioBuffer<float> buf (2, (int) (sr * 0.5));
+        buf.clear();
+        buf.setSample (0, 0, 1.0f);
+        buf.setSample (1, 0, 1.0f);
+        juce::MidiBuffer midi;
+        for (int start = 0; start < buf.getNumSamples(); start += 256)
+        {
+            const int n = std::min (256, buf.getNumSamples() - start);
+            juce::AudioBuffer<float> blk (buf.getArrayOfWritePointers(), 2, start, n);
+            p.processBlock (blk, midi);
+        }
+        int peak = 0;
+        float best = 0.0f;
+        for (int i = 1; i < buf.getNumSamples(); ++i)
+            if (std::abs (buf.getSample (0, i)) > best) { best = std::abs (buf.getSample (0, i)); peak = i; }
+        expect (peak == expected && best > 0.5f, "echo 1 lands at 100 ms @ " + num (sr, 0) + " Hz",
+                "peak at " + std::to_string (peak) + " expect " + std::to_string (expected));
     }
 
     std::cout << "\n=== Result: " << (gFails == 0 ? "ALL PASS" : "FAILURES") << " (" << gFails << " failed) ===\n\n";

@@ -117,6 +117,10 @@ ChouchouDelayAudioProcessor::ChouchouDelayAudioProcessor()
         pRhythm[(size_t) t] = apvts.getRawParameterValue (idRhythm (e));
         pRhythmCount[(size_t) t] = apvts.getRawParameterValue (idRhythmCount (e));
         pTuplet[(size_t) t] = apvts.getRawParameterValue (idTuplet (e));
+        pTimeMs[(size_t) t] = apvts.getRawParameterValue (idTimeMs (e));
+        pFeedback[(size_t) t] = apvts.getRawParameterValue (idFeedback (e));
+        pLowCut[(size_t) t] = apvts.getRawParameterValue (idLowCut (e));
+        pHighCut[(size_t) t] = apvts.getRawParameterValue (idHighCut (e));
         pGateOn[(size_t) t] = apvts.getRawParameterValue (idGateOn (e));
         pCompOn[(size_t) t] = apvts.getRawParameterValue (idCompOn (e));
         pInsBypass[(size_t) t] = apvts.getRawParameterValue (idInsBypass (e));
@@ -141,8 +145,10 @@ ChouchouDelayAudioProcessor::ChouchouDelayAudioProcessor()
     pluginList.addChangeListener (this);
 }
 
+
 ChouchouDelayAudioProcessor::~ChouchouDelayAudioProcessor()
 {
+    cancelPendingUpdate();
     aliveFlag->store (false, std::memory_order_release);
     pluginList.removeChangeListener (this);
     worker.stopThread (4000);
@@ -267,6 +273,39 @@ ChouchouDelayAudioProcessor::createLayout (ChouchouDelayAudioProcessor& self)
                 .withLabel ("%")
                 .withStringFromValueFunction ([] (float v, int)
                                               { return (v > 0 ? "+" : "") + juce::String (v, 1) + " %"; })));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { idTimeMs (e), 1 }, "Echo " + n + " Time",
+            // Continuous (no coarse interval) so Manual delays land on exact sample counts.
+            juce::NormalisableRange<float> ((float) kMinTimeMs, (float) kMaxTimeMs, 0.0f, 0.35f),
+            (float) (e * 250),
+            juce::AudioParameterFloatAttributes()
+                .withLabel ("ms")
+                .withStringFromValueFunction ([] (float v, int)
+                                              { return juce::String (v, v >= 100.0f ? 0 : (v >= 10.0f ? 1 : 2)) + " ms"; })));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { idFeedback (e), 1 }, "Echo " + n + " Feedback",
+            juce::NormalisableRange<float> (0.0f, kMaxFeedback, 0.001f), 0.0f,
+            juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction ([] (float v, int)
+                                              { return juce::String (v * 100.0f, 0) + " %"; })));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { idLowCut (e), 1 }, "Echo " + n + " Low Cut",
+            juce::NormalisableRange<float> (20.0f, 2000.0f, 0.1f, 0.35f), 20.0f,
+            juce::AudioParameterFloatAttributes()
+                .withLabel ("Hz")
+                .withStringFromValueFunction ([] (float v, int)
+                                              { return juce::String (v, v >= 100.0f ? 0 : 1) + " Hz"; })));
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { idHighCut (e), 1 }, "Echo " + n + " High Cut",
+            juce::NormalisableRange<float> (1000.0f, 20000.0f, 1.0f, 0.35f), 20000.0f,
+            juce::AudioParameterFloatAttributes()
+                .withLabel ("Hz")
+                .withStringFromValueFunction ([] (float v, int)
+                                              { return juce::String (v, 0) + " Hz"; })));
 
         layout.add (std::make_unique<juce::AudioParameterFloat> (
             juce::ParameterID { idPan (e), 1 }, "Echo " + n + " Pan",
@@ -484,11 +523,17 @@ int ChouchouDelayAudioProcessor::getEchoTuplet (int echo) const
 
 void ChouchouDelayAudioProcessor::tapTempo() noexcept
 {
-    const auto now = (juce::int64) juce::Time::getMillisecondCounter();
+    tapTempoAt ((juce::int64) juce::Time::getMillisecondCounter());
+}
+
+void ChouchouDelayAudioProcessor::tapTempoAt (juce::int64 now) noexcept
+{
     const auto prev = lastTapMs.exchange (now);
     if (prev <= 0 || now - prev > 2000 || now - prev < 50)
     {
+        // A pause (or a double click) starts a new measurement.
         tapIntervals = 0;
+        tapHistPos = 0;
         return;
     }
 
@@ -503,13 +548,99 @@ void ChouchouDelayAudioProcessor::tapTempo() noexcept
     tapBpm.store (juce::jlimit (30.0f, 300.0f, (float) (60000.0 / (sum / (double) tapIntervals))));
 }
 
+void ChouchouDelayAudioProcessor::tapEchoTime (int echo) noexcept
+{
+    tapEchoTimeAt (echo, (juce::int64) juce::Time::getMillisecondCounter());
+}
+
+void ChouchouDelayAudioProcessor::tapEchoTimeAt (int echo, juce::int64 now) noexcept
+{
+    if (echo < 1 || echo > kMaxEchoes)
+        return;
+
+    auto& clock = echoTapClocks[(size_t) (echo - 1)];
+    const auto prev = clock.lastMs;
+    clock.lastMs = now;
+
+    if (prev <= 0 || now - prev > 2000 || now - prev < 50)
+    {
+        clock.intervals = 0;
+        clock.pos = 0;
+        return;
+    }
+
+    clock.hist[(size_t) clock.pos] = (double) (now - prev);
+    clock.pos = (clock.pos + 1) % (int) clock.hist.size();
+    if (clock.intervals < (int) clock.hist.size())
+        ++clock.intervals;
+
+    double sum = 0.0;
+    for (int i = 0; i < clock.intervals; ++i)
+        sum += clock.hist[(size_t) i];
+    const float ms = (float) juce::jlimit (kMinTimeMs, kMaxTimeMs, sum / (double) clock.intervals);
+    clock.lastMsValue = ms;
+
+    if (auto* param = apvts.getParameter (idTimeMs (echo)))
+    {
+        const float norm = param->convertTo0to1 (ms);
+        param->beginChangeGesture();
+        param->setValueNotifyingHost (norm);
+        param->endChangeGesture();
+    }
+}
+
+void ChouchouDelayAudioProcessor::applyIntervalToEchoTimes()
+{
+    const double ms = (double) getIntervalSeconds() * 1000.0;
+    for (int e = 1; e <= kMaxEchoes; ++e)
+    {
+        if (auto* param = apvts.getParameter (idTimeMs (e)))
+        {
+            const float v = (float) juce::jlimit (kMinTimeMs, kMaxTimeMs, ms * (double) e);
+            param->beginChangeGesture();
+            param->setValueNotifyingHost (param->convertTo0to1 (v));
+            param->endChangeGesture();
+        }
+    }
+}
+
+float ChouchouDelayAudioProcessor::getEchoTapMs (int echo) const noexcept
+{
+    if (echo < 1 || echo > kMaxEchoes)
+        return 0.0f;
+    return echoTapClocks[(size_t) (echo - 1)].lastMsValue;
+}
+
+float ChouchouDelayAudioProcessor::getEchoTimeMs (int echo) const
+{
+    return pTimeMs[(size_t) (echo - 1)]->load();
+}
+
+float ChouchouDelayAudioProcessor::getEchoFeedback (int echo) const
+{
+    return juce::jlimit (0.0f, kMaxFeedback, pFeedback[(size_t) (echo - 1)]->load());
+}
+
+float ChouchouDelayAudioProcessor::getEchoLowCutHz (int echo) const
+{
+    return pLowCut[(size_t) (echo - 1)]->load();
+}
+
+float ChouchouDelayAudioProcessor::getEchoHighCutHz (int echo) const
+{
+    return pHighCut[(size_t) (echo - 1)]->load();
+}
+
 double ChouchouDelayAudioProcessor::getEchoDelaySamples (int echo) const
 {
     const double sr = currentSampleRate.load();
     const double pct = getEchoOffsetPercent (echo) / 100.0;
     double seconds;
     if (getTempoMode() == 0)
-        seconds = ((double) echo + pct) * getIntervalSeconds();
+    {
+        const double base = juce::jlimit (kMinTimeMs, kMaxTimeMs, (double) getEchoTimeMs (echo)) / 1000.0;
+        seconds = base * (1.0 + pct);
+    }
     else
     {
         const double beat = 60.0 / (double) getCurrentBpm();
@@ -546,26 +677,98 @@ float ChouchouDelayAudioProcessor::getEchoTotalGain (int echo) const
 
 double ChouchouDelayAudioProcessor::getTailLengthSeconds() const
 {
-    double maxT = 0.0;
+    double tail = 0.0;
     for (int e = 1; e <= getEchoCount(); ++e)
-        maxT = juce::jmax (maxT, getEchoTimeSeconds (e));
-    double insertTail = 0.0;
     {
-        const juce::ScopedLock sl (insertLock);
-        for (int e = 1; e <= getEchoCount(); ++e)
-            if (auto inst = echoFx[(size_t) (e - 1)].insert.instance)
-                if (! echoFx[(size_t) (e - 1)].insert.bypassed)
-                    insertTail = juce::jmax (insertTail, inst->getTailLengthSeconds());
+        const double t = getEchoTimeSeconds (e);
+        double total = t;
+        const double fb = (double) getEchoFeedback (e);
+        if (fb > 0.0 && isEchoOn (e))
+        {
+            // Feedback repeats the echo; each pass multiplies it by fb x gain. Count the passes
+            // until it falls below -80 dB (capped so the host never waits forever).
+            const double loop = fb * juce::jmax (1.0e-6, (double) getEchoDecayGain (e) * (double) getEchoLevelGain (e));
+            const double passes = loop >= 0.999 ? 1.0e6 : std::ceil (std::log (1.0e-4) / std::log (loop));
+            total = t * (1.0 + juce::jlimit (0.0, 1.0e6, passes));
+        }
+        tail = juce::jmax (tail, juce::jmin (total, 60.0));
     }
-    return maxT + kPitchWindowSeconds + insertTail
-         + (double) reportedFxLatency.load() / juce::jmax (1.0, currentSampleRate.load());
+    return tail + kPitchWindowSeconds;
 }
 
 //==============================================================================
 int ChouchouDelayAudioProcessor::computeBufferLength (int echoCapacity, double sampleRate)
 {
-    const double span = ((double) echoCapacity + kMaxOffsetPercent / 100.0) * kMaxIntervalSeconds + kMarginSeconds;
+    juce::ignoreUnused (echoCapacity);
+    // Cover absolute per-echo timeMs (up to 10 s) plus offset trim and pitch window.
+    const double span = (kMaxTimeMs / 1000.0) * (1.0 + kMaxOffsetPercent / 100.0)
+                        + kPitchWindowSeconds + kMarginSeconds;
     return (int) std::ceil (span * sampleRate) + 16;
+}
+
+void ChouchouDelayAudioProcessor::EchoFilterState::prepare (double sr, int blockSize)
+{
+    juce::dsp::ProcessSpec spec { sr, (juce::uint32) juce::jmax (1, blockSize), 1 };
+    for (int c = 0; c < 2; ++c)
+    {
+        hp[c].reset();
+        lp[c].reset();
+        hp[c].prepare (spec);
+        lp[c].prepare (spec);
+        hp[c].setType (juce::dsp::StateVariableTPTFilterType::highpass);
+        lp[c].setType (juce::dsp::StateVariableTPTFilterType::lowpass);
+        hp[c].setCutoffFrequency (20.0f);
+        lp[c].setCutoffFrequency (20000.0f);
+        hp[c].setResonance (0.707f);
+        lp[c].setResonance (0.707f);
+    }
+    lastHpHz = -1.0f;
+    lastLpHz = -1.0f;
+    fbPrev[0] = fbPrev[1] = 0.0f;
+}
+
+void ChouchouDelayAudioProcessor::EchoFilterState::reset()
+{
+    for (int c = 0; c < 2; ++c)
+    {
+        hp[c].reset();
+        lp[c].reset();
+    }
+    fbPrev[0] = fbPrev[1] = 0.0f;
+    lastHpHz = lastLpHz = -1.0f;
+}
+
+void ChouchouDelayAudioProcessor::EchoFilterState::processSample (int chans, float hpHz, float lpHz,
+                                                                   float& l, float& r)
+{
+    hpHz = juce::jlimit (20.0f, 2000.0f, hpHz);
+    lpHz = juce::jlimit (1000.0f, 20000.0f, lpHz);
+    if (std::abs (hpHz - lastHpHz) > 0.5f || std::abs (lpHz - lastLpHz) > 0.5f)
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            hp[c].setCutoffFrequency (hpHz);
+            lp[c].setCutoffFrequency (lpHz);
+        }
+        lastHpHz = hpHz;
+        lastLpHz = lpHz;
+    }
+
+    const bool doHp = hpHz > 25.0f;
+    const bool doLp = lpHz < 19500.0f;
+    if (! doHp && ! doLp)
+        return;
+
+    auto apply = [&] (int c, float& x)
+    {
+        if (doHp) x = hp[c].processSample (0, x);
+        if (doLp) x = lp[c].processSample (0, x);
+    };
+    apply (0, l);
+    if (chans > 1)
+        apply (1, r);
+    else
+        r = l;
 }
 
 juce::int64 ChouchouDelayAudioProcessor::getBufferBytes() const
@@ -740,6 +943,7 @@ void ChouchouDelayAudioProcessor::prepareEchoFx (double sr, int blockSize, int n
 
     wetSumBuf.setSize (ch, blockSize, false, false, true);
     insertScratch.setSize (ch, blockSize, false, false, true);
+    drySnapBuf.setSize (ch, blockSize, false, false, true);
 
     for (auto& fx : echoFx)
     {
@@ -747,6 +951,7 @@ void ChouchouDelayAudioProcessor::prepareEchoFx (double sr, int blockSize, int n
         fx.comp.prepare (sr, compOrder, ch);
         fx.buf.setSize (ch, blockSize, false, false, true);
         fx.buf.clear();
+        fx.filter.prepare (sr, blockSize);
 
         const juce::ScopedLock sl (insertLock);
         if (fx.insert.instance != nullptr)
@@ -756,9 +961,17 @@ void ChouchouDelayAudioProcessor::prepareEchoFx (double sr, int blockSize, int n
         }
     }
 
+    for (auto& fx : echoFx)
+    {
+        fx.align.setSize (ch, kMaxAlignSamples, false, true, false);
+        fx.align.clear();
+        fx.alignPos = 0;
+        fx.alignPad = 0;
+    }
     dryDelaySize = 0;
     dryDelayWrite = 0;
-    dryDelayBuf.setSize (0, 0);
+    dryDelayBuf.setSize (ch, kMaxAlignSamples, false, true, false);
+    dryDelayBuf.clear();
     fxPrepared = true;
     updateReportedLatency();
 }
@@ -776,38 +989,78 @@ void ChouchouDelayAudioProcessor::applyFxFftSizes()
         fx.comp.setFftOrder (compOrder);
         changed = changed || prevG != fx.gate.getFftSize() || prevC != fx.comp.getFftSize();
     }
-    if (changed)
-        updateReportedLatency();
+    juce::ignoreUnused (changed);   // the new latency is picked up by processBlock
+}
+
+int ChouchouDelayAudioProcessor::computeEchoLatencies (int* own, int echoCount) const
+{
+    // Gate -> Comp -> Insert run in series on an echo, so their latencies add up.
+    int lat = 0;
+    for (int t = 0; t < kMaxEchoes; ++t)
+    {
+        int l = 0;
+        if (t < echoCount)
+        {
+            if (pGateOn[(size_t) t]->load() > 0.5f)
+                l += echoFx[(size_t) t].gate.getLatency();
+            if (pCompOn[(size_t) t]->load() > 0.5f)
+                l += echoFx[(size_t) t].comp.getLatency();
+
+            const juce::ScopedLock sl (insertLock);
+            if (echoFx[(size_t) t].insert.instance != nullptr && ! echoFx[(size_t) t].insert.bypassed
+                && pInsBypass[(size_t) t]->load() <= 0.5f)
+                l += juce::jmax (0, echoFx[(size_t) t].insert.instance->getLatencySamples());
+        }
+        l = juce::jmin (l, kMaxAlignSamples - 1);
+        own[t] = l;
+        if (t < echoCount)
+            lat = juce::jmax (lat, l);
+    }
+    return lat;
 }
 
 void ChouchouDelayAudioProcessor::updateReportedLatency()
 {
-    int lat = 0;
-    const int count = getEchoCount();
-    for (int t = 0; t < count; ++t)
-    {
-        if (pGateOn[(size_t) t]->load() > 0.5f)
-            lat = juce::jmax (lat, echoFx[(size_t) t].gate.getLatency());
-        if (pCompOn[(size_t) t]->load() > 0.5f)
-            lat = juce::jmax (lat, echoFx[(size_t) t].comp.getLatency());
-
-        const juce::ScopedLock sl (insertLock);
-        if (echoFx[(size_t) t].insert.instance != nullptr && ! echoFx[(size_t) t].insert.bypassed
-            && pInsBypass[(size_t) t]->load() <= 0.5f)
-            lat = juce::jmax (lat, echoFx[(size_t) t].insert.instance->getLatencySamples());
-    }
-
-    if (lat != dryDelaySize)
-    {
-        dryDelaySize = lat;
-        dryDelayWrite = 0;
-        const int ch = juce::jmax (1, wetSumBuf.getNumChannels());
-        dryDelayBuf.setSize (ch, juce::jmax (1, lat), false, true, true);
-        dryDelayBuf.clear();
-    }
-
+    int own[kMaxEchoes];
+    const int lat = computeEchoLatencies (own, getEchoCount());
     reportedFxLatency.store (lat);
     setLatencySamples (lat);
+}
+
+void ChouchouDelayAudioProcessor::handleAsyncUpdate()
+{
+    setLatencySamples (reportedFxLatency.load());
+}
+
+void ChouchouDelayAudioProcessor::alignEcho (EchoFxChain& fx, int numChannels, int numSamples, int pad)
+{
+    if (fx.alignPad != pad)
+    {
+        fx.align.clear();
+        fx.alignPos = 0;
+        fx.alignPad = pad;
+    }
+    const int size = fx.align.getNumSamples();
+    if (pad <= 0 || size <= pad || fx.buf.getNumSamples() < numSamples)
+        return;
+
+    const int chans = juce::jmin (numChannels, fx.align.getNumChannels(), fx.buf.getNumChannels());
+    for (int c = 0; c < chans; ++c)
+    {
+        float* ring = fx.align.getWritePointer (c);
+        float* data = fx.buf.getWritePointer (c);
+        int pos = fx.alignPos;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            int r = pos - pad;
+            if (r < 0) r += size;
+            const float out = ring[r];
+            ring[pos] = data[i];
+            data[i] = out;
+            if (++pos == size) pos = 0;
+        }
+    }
+    fx.alignPos = (fx.alignPos + numSamples) % size;
 }
 
 void ChouchouDelayAudioProcessor::processEchoFx (int tapIndex, int numSamples, int numChannels, juce::MidiBuffer& midi)
@@ -1078,19 +1331,35 @@ void ChouchouDelayAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer
     int w = (int) (store->written % len);
 
     // Snapshot dry input (before we overwrite buffer at mix stage)
-    juce::HeapBlock<float> drySnap[2];
+    // (preallocated in prepareToPlay; only grows if a host exceeds the declared block size)
+    if (drySnapBuf.getNumChannels() < chans || drySnapBuf.getNumSamples() < numSamples)
+        drySnapBuf.setSize (chans, numSamples, false, false, true);
     for (int c = 0; c < chans; ++c)
+        juce::FloatVectorOperations::copy (drySnapBuf.getWritePointer (c), io[c], numSamples);
+    const float* drySnap[2] = { drySnapBuf.getReadPointer (0), chans > 1 ? drySnapBuf.getReadPointer (1) : nullptr };
+
+    const int echoCount = getEchoCount();
+
+    // Per-echo settings are read once per block, not once per sample.
+    float fbAmt[kMaxEchoes], hpHz[kMaxEchoes], lpHz[kMaxEchoes];
+    for (int t = 0; t < kMaxEchoes; ++t)
     {
-        drySnap[c].allocate ((size_t) numSamples, false);
-        juce::FloatVectorOperations::copy (drySnap[c].get(), io[c], numSamples);
+        fbAmt[t] = t < echoCount ? getEchoFeedback (t + 1) : 0.0f;
+        hpHz[t]  = getEchoLowCutHz (t + 1);
+        lpHz[t]  = getEchoHighCutHz (t + 1);
     }
+
+    // Linear up to +-1, then a smooth knee that saturates at +-2: a feedback loop with more than
+    // unity gain (high Level, long Decay, several echoes feeding back) can never blow up.
+    auto limitFeedback = [] (float x) noexcept
+    {
+        const float a = std::abs (x);
+        return a <= 1.0f ? x : std::copysign (1.0f + std::tanh (a - 1.0f), x);
+    };
 
     for (int s = 0; s < numSamples; ++s)
     {
         float in[2] = { drySnap[0][s], chans > 1 ? drySnap[1][s] : 0.0f };
-        line[0][w] = in[0];
-        if (storeCh > 1)
-            line[1][w] = chans > 1 ? in[1] : in[0];
 
         for (int t = 0; t < kMaxEchoes; ++t)
         {
@@ -1108,19 +1377,24 @@ void ChouchouDelayAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer
                     tp.delay = tp.delayTarget;
             }
 
-            if (tp.gain == 0.0f)
-                continue;
-
             float* echoL = echoFx[(size_t) t].buf.getWritePointer (0);
             float* echoR = chans > 1 ? echoFx[(size_t) t].buf.getWritePointer (1) : nullptr;
+
+            if (tp.gain == 0.0f || t >= echoCount)
+            {
+                echoFx[(size_t) t].filter.fbPrev[0] = 0.0f;
+                echoFx[(size_t) t].filter.fbPrev[1] = 0.0f;
+                continue;
+            }
+
             const float panGain[2] = { chans > 1 ? tp.panL : 1.0f, tp.panR };
+            float outL = 0.0f, outR = 0.0f;
 
             if (tp.ratio == 1.0)
             {
                 const double d = juce::jlimit (1.0, maxDelay, tp.delay);
-                echoL[s] += tp.gain * panGain[0] * readHermite (line[0], len, w, d);
-                if (echoR != nullptr)
-                    echoR[s] += tp.gain * panGain[1] * readHermite (line[1], len, w, d);
+                outL = tp.gain * panGain[0] * readHermite (line[0], len, w, d);
+                outR = tp.gain * panGain[1] * readHermite (line[1], len, w, d);
             }
             else
             {
@@ -1132,16 +1406,42 @@ void ChouchouDelayAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer
                     const double d = juce::jlimit (1.0, maxDelay, tp.delay + (ph[k] - 0.5) * tp.window);
                     const float sn = (float) std::sin (juce::MathConstants<double>::pi * ph[k]);
                     const float hg = tp.gain * sn * sn;
-                    echoL[s] += hg * panGain[0] * readHermite (line[0], len, w, d);
-                    if (echoR != nullptr)
-                        echoR[s] += hg * panGain[1] * readHermite (line[1], len, w, d);
+                    outL += hg * panGain[0] * readHermite (line[0], len, w, d);
+                    outR += hg * panGain[1] * readHermite (line[1], len, w, d);
                 }
 
                 tp.phase += tp.phaseInc;
                 if (tp.phase >= 1.0) tp.phase -= 1.0;
                 else if (tp.phase < 0.0) tp.phase += 1.0;
             }
+
+            echoFx[(size_t) t].filter.processSample (chans,
+                                                     hpHz[t], lpHz[t],
+                                                     outL, outR);
+            echoL[s] = outL;
+            if (echoR != nullptr)
+                echoR[s] = outR;
+            echoFx[(size_t) t].filter.fbPrev[0] = outL;
+            echoFx[(size_t) t].filter.fbPrev[1] = chans > 1 ? outR : outL;
         }
+
+        // The echoes above only read samples older than `w` (delay >= 1), so the new sample can be
+        // written afterwards: the fed-back copy then lands exactly one delay time later
+        // (echo 2 at 2 x Time, not 2 x Time + 1 sample).
+        float fbL = 0.0f, fbR = 0.0f;
+        for (int t = 0; t < echoCount; ++t)
+        {
+            if (fbAmt[t] <= 0.0f)
+                continue;
+            fbL += echoFx[(size_t) t].filter.fbPrev[0] * fbAmt[t];
+            fbR += echoFx[(size_t) t].filter.fbPrev[1] * fbAmt[t];
+        }
+        fbL = limitFeedback (fbL);
+        fbR = limitFeedback (fbR);
+
+        line[0][w] = in[0] + fbL;
+        if (storeCh > 1)
+            line[1][w] = (chans > 1 ? in[1] : in[0]) + fbR;
 
         if (++w == len)
             w = 0;
@@ -1150,7 +1450,22 @@ void ChouchouDelayAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer
     store->written += numSamples;
     publishedWritten.store (store->written, std::memory_order_release);
 
-    const int echoCount = getEchoCount();
+    // Latency of each echo's FX chain. The longest one is reported to the host; every other echo
+    // and the dry signal are delayed by the difference, so all of them stay aligned in time.
+    int ownLat[kMaxEchoes];
+    const int lat = computeEchoLatencies (ownLat, echoCount);
+    if (lat != reportedFxLatency.load())
+    {
+        reportedFxLatency.store (lat);
+        triggerAsyncUpdate();
+    }
+    if (lat != dryDelaySize)
+    {
+        dryDelaySize = lat;
+        dryDelayWrite = 0;
+        dryDelayBuf.clear();
+    }
+
     juce::MidiBuffer emptyMidi;
     for (int t = 0; t < echoCount; ++t)
     {
@@ -1159,19 +1474,19 @@ void ChouchouDelayAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer
                           || isEchoInsertLoaded (t + 1);
         if (needsFx)
             processEchoFx (t, numSamples, chans, emptyMidi);
+        alignEcho (echoFx[(size_t) t], chans, numSamples, lat - ownLat[t]);
 
         for (int c = 0; c < chans; ++c)
             wetSumBuf.addFrom (c, 0, echoFx[(size_t) t].buf, c, 0, numSamples);
     }
 
     // Align dry with max FX latency when any FX is active
-    const int lat = dryDelaySize;
     for (int s = 0; s < numSamples; ++s)
     {
         float delayedDry[2] {};
         for (int c = 0; c < chans; ++c)
         {
-            if (lat > 0 && dryDelayBuf.getNumSamples() >= lat)
+            if (lat > 0 && dryDelayBuf.getNumSamples() >= lat && dryDelayBuf.getNumChannels() > c)
             {
                 delayedDry[c] = dryDelayBuf.getSample (c, dryDelayWrite);
                 dryDelayBuf.setSample (c, dryDelayWrite, drySnap[c][s]);

@@ -276,7 +276,23 @@ void EchoCell::paint (juce::Graphics& g)
     auto text = r.reduced (6.0f, 4.0f);
     g.setColour (on ? kText : kTextDim);
     g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    g.drawText (juce::String (echo), text.removeFromTop (18.0f), juce::Justification::centredLeft);
+    {
+        auto head = text.removeFromTop (18.0f);
+        g.drawText (juce::String (echo), head, juce::Justification::centredLeft);
+        juce::String fx;
+        if (proc.isEchoGateOn (echo)) fx += "G";
+        if (proc.isEchoCompOn (echo)) fx += (fx.isEmpty() ? "" : " ") + juce::String ("C");
+        if (proc.isEchoInsertLoaded (echo) && ! proc.isEchoInsertBypassed (echo))
+            fx += (fx.isEmpty() ? "" : " ") + juce::String ("I");
+        if (fx.isNotEmpty())
+        {
+            g.setColour (kWarm);
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.drawText (fx, head.withTrimmedLeft (22).withTrimmedRight (20), juce::Justification::centredLeft);
+            g.setColour (on ? kText : kTextDim);
+            g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        }
+    }
 
     const float lvlDb = proc.getAPVTS().getRawParameterValue (ChouchouDelayAudioProcessor::idLevel (echo))->load();
     const auto lvl = lvlDb <= ChouchouDelayAudioProcessor::kLevelFloorDb ? juce::String ("-inf") : signedString (lvlDb, 1);
@@ -295,20 +311,16 @@ void EchoCell::paint (juce::Graphics& g)
     const bool wholeSemis = std::abs (semis - std::round (semis)) < 1.0e-6;
     static const char* shortNote[] = { "1/2", "1/4", "1/8", "1/16", "1/32", "1/64" };
     static const char* tupletMark[] = { "", "t", "/5", "/6", "/7" };
-    juce::String third = "T " + signedString (proc.getEchoOffsetPercent (echo), 1) + "%";
+    juce::String timeLine = formatSeconds (proc.getEchoTimeSeconds (echo));
     if (proc.getTempoMode() != 0)
-        third = juce::String (shortNote[proc.getEchoRhythm (echo)])
-                + tupletMark[proc.getEchoTuplet (echo)]
-                + " x" + juce::String (proc.getEchoRhythmCount (echo));
-    juce::String fx;
-    if (proc.isEchoGateOn (echo)) fx += "G";
-    if (proc.isEchoCompOn (echo)) fx += (fx.isEmpty() ? "" : " ") + juce::String ("C");
-    if (proc.isEchoInsertLoaded (echo)) fx += (fx.isEmpty() ? "" : " ") + juce::String ("I");
-    if (fx.isEmpty()) fx = "—";
+        timeLine = juce::String (shortNote[proc.getEchoRhythm (echo)])
+                   + tupletMark[proc.getEchoTuplet (echo)]
+                   + " x" + juce::String (proc.getEchoRhythmCount (echo));
+    const int fbPct = (int) std::lround (proc.getEchoFeedback (echo) * 100.0f);
     const juce::String lines[] = { "L " + lvl,
                                    "P " + signedString (semis, wholeSemis ? 0 : 2),
-                                   third,
-                                   fx };
+                                   timeLine,
+                                   "FB " + juce::String (fbPct) + "%" };
     for (const auto& line : lines)
         g.drawFittedText (line, text.removeFromTop (lineH).toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
 }
@@ -339,13 +351,28 @@ EchoPage::EchoPage (ChouchouDelayAudioProcessor& p) : proc (p)
     addAndMakeVisible (nextButton);
     addAndMakeVisible (onButton);
 
+    tapButton.setTooltip ("Click repeatedly with the mouse to set this echo Time (ms)");
+    tapButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a3338));
+    tapButton.setColour (juce::TextButton::buttonOnColourId, kAccent);
+    tapButton.setColour (juce::TextButton::textColourOffId, kText);
+    tapButton.onClick = [this] { proc.tapEchoTime (echo); refresh(); };
+    addAndMakeVisible (tapButton);
+
+    setupKnob (timeKnob, timeName, "Time");
+    setupKnob (feedbackKnob, feedbackName, "Feedback");
     setupKnob (levelKnob, levelName, "Level");
+    setupKnob (panKnob, panName, "Pan");
+    setupKnob (lowCutKnob, lowCutName, "Low Cut");
+    setupKnob (highCutKnob, highCutName, "High Cut");
     setupKnob (pitchKnob, pitchName, "Pitch");
     setupKnob (fineKnob, fineName, "Fine");
-    setupKnob (offsetKnob, offsetName, "Time Offset");
-    setupKnob (panKnob, panName, "Pan");
+    setupKnob (offsetKnob, offsetName, "Offset");
     setupKnob (countKnob, countName, "Count");
     panKnob.setTooltip ("Pan for this echo. Centre feeds both sides.");
+    timeKnob.setTooltip ("Absolute delay time for this echo in Manual mode");
+    feedbackKnob.setTooltip ("How much of this echo feeds back into the delay line");
+    lowCutKnob.setTooltip ("High-pass filter on this echo (20 Hz = off)");
+    highCutKnob.setTooltip ("Low-pass filter on this echo (20000 Hz = open)");
     countKnob.setTooltip ("How many of the chosen note, from 1 to 64.");
 
     rhythmName.setText ("Rhythm", juce::dontSendNotification);
@@ -353,7 +380,7 @@ EchoPage::EchoPage (ChouchouDelayAudioProcessor& p) : proc (p)
     rhythmName.setColour (juce::Label::textColourId, kTextDim);
     addAndMakeVisible (rhythmName);
     rhythmBox.addItemList ({ "Half", "Quarter", "8th", "16th", "32nd", "64th" }, 1);
-    rhythmBox.setTooltip ("Note for this echo when tempo is Real-time or Tap. 64th is the shortest.");
+    rhythmBox.setTooltip ("Note for this echo when tempo is Real-time or Tap.");
     addAndMakeVisible (rhythmBox);
 
     tupletName.setText ("Tuplet", juce::dontSendNotification);
@@ -361,34 +388,82 @@ EchoPage::EchoPage (ChouchouDelayAudioProcessor& p) : proc (p)
     tupletName.setColour (juce::Label::textColourId, kTextDim);
     addAndMakeVisible (tupletName);
     tupletBox.addItemList ({ "Straight", "Triplet", "Quintuplet", "Sextuplet", "Septuplet" }, 1);
-    tupletBox.setTooltip ("Straight, or a tuplet: triplet (3 in the time of 2), quintuplet, sextuplet or septuplet (in the time of 4).");
+    tupletBox.setTooltip ("Straight or tuplet subdivision when tempo-synced.");
     addAndMakeVisible (tupletBox);
 
-    for (auto* l : { &offsetReadout, &infoReadout })
+    for (auto* l : { &offsetReadout, &infoReadout, &tapReadout })
     {
         l->setJustificationType (juce::Justification::centred);
         l->setColour (juce::Label::textColourId, kText);
         addAndMakeVisible (*l);
     }
-    offsetReadout.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    offsetReadout.setFont (juce::FontOptions (14.0f, juce::Font::bold));
     offsetReadout.setColour (juce::Label::textColourId, kAccent);
-    infoReadout.setFont (juce::FontOptions (13.0f));
+    infoReadout.setFont (juce::FontOptions (12.0f));
     infoReadout.setColour (juce::Label::textColourId, kTextDim);
+    delayReadout.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+    delayReadout.setJustificationType (juce::Justification::centred);
+    delayReadout.setColour (juce::Label::textColourId, kAccent);
+    addAndMakeVisible (delayReadout);
+    tapReadout.setFont (juce::FontOptions (12.0f));
+    tapReadout.setColour (juce::Label::textColourId, kAccent);
 
-    addAndMakeVisible (gateOnButton);
-    addAndMakeVisible (compOnButton);
-    setupKnob (gateAmtKnob, gateAmtName, "Gate Amt");
-    setupKnob (gateThreshKnob, gateThreshName, "Gate Thresh");
-    setupKnob (compThreshKnob, compThreshName, "Comp Thresh");
-    setupKnob (compRatioKnob, compRatioName, "Comp Ratio");
-    addAndMakeVisible (gateAutoButton);
-    addAndMakeVisible (compAutoButton);
+    // ---- tabs ----------------------------------------------------------------------------------
+    delayTab.setClickingTogglesState (false);
+    fxTab.setClickingTogglesState (false);
+    delayTab.setTooltip ("Time, feedback, filters, pan, pitch and rhythm of this echo");
+    fxTab.setTooltip ("Gate, Comp and one Insert plug-in on this echo");
+    delayTab.onClick = [this] { setTab (0); };
+    fxTab.onClick = [this] { setTab (1); };
+    addAndMakeVisible (delayTab);
+    addAndMakeVisible (fxTab);
+
+    // ---- FX tab --------------------------------------------------------------------------------
+    struct Def { const char* id; const char* label; };
+    static const Def defs[14] = {
+        { "gateAmt", "Amount" }, { "gateThresh", "Threshold" }, { "gateAtk", "Attack" },
+        { "gateRel", "Release" }, { "gateMix", "Mix" }, { "gateMakeup", "Makeup" },
+        { "compLowThresh", "Boost Thresh" }, { "compUpRatio", "Boost Ratio" }, { "compHighThresh", "Thresh" },
+        { "compDownRatio", "Ratio" }, { "compGrAtk", "Attack" }, { "compGrRel", "Release" },
+        { "compMix", "Mix" }, { "compMakeup", "Makeup" } };
+    auto& apvtsRef = proc.getAPVTS();
+    for (size_t i = 0; i < fxKnobs.size(); ++i)
+    {
+        auto& k = fxKnobs[i];
+        k.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        k.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 84, 20);
+        k.name.setText (defs[i].label, juce::dontSendNotification);
+        k.name.setJustificationType (juce::Justification::centred);
+        k.name.setColour (juce::Label::textColourId, kTextDim);
+        k.attach = std::make_unique<SliderAttachment> (apvtsRef, defs[i].id, k.slider);
+        addAndMakeVisible (k.slider);
+        addAndMakeVisible (k.name);
+    }
+    gateTitle.setText ("Gate  (settings shared by every echo that has Gate on)", juce::dontSendNotification);
+    compTitle.setText ("Comp  (settings shared by every echo that has Comp on)", juce::dontSendNotification);
+    for (auto* l : { &gateTitle, &compTitle })
+    {
+        l->setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        l->setColour (juce::Label::textColourId, kAccent);
+        addAndMakeVisible (*l);
+    }
+    gateAutoAttach = std::make_unique<ButtonAttachment> (apvtsRef, "gateAutoGain", gateAutoButton);
+    compAutoAttach = std::make_unique<ButtonAttachment> (apvtsRef, "compAutoGain", compAutoButton);
+    gateOnButton.setTooltip ("Spectral gate on this echo only");
+    compOnButton.setTooltip ("Boost + compressor on this echo only");
+    insertBypassButton.setTooltip ("Bypass the insert plug-in on this echo");
+    for (auto* b : { &gateOnButton, &compOnButton, &gateAutoButton, &compAutoButton, &insertBypassButton })
+        addAndMakeVisible (*b);
+    for (auto* b : { &insertLoadButton, &insertClearButton, &insertOpenButton })
+        addAndMakeVisible (*b);
 
     insertLoadButton.onClick = [this]
     {
         auto& list = proc.getPluginList();
         juce::PopupMenu menu;
         juce::KnownPluginList::addToMenu (menu, list.getTypes(), juce::KnownPluginList::sortAlphabetically);
+        if (list.getNumTypes() == 0)
+            menu.addItem (-1, "No plug-ins found yet (scan from the Standalone)", false);
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&insertLoadButton),
                             [this] (int result)
                             {
@@ -429,16 +504,43 @@ EchoPage::EchoPage (ChouchouDelayAudioProcessor& p) : proc (p)
         };
         insertWindow = std::make_unique<InsertWindow> (proc.getEchoInsertName (echo), std::move (insertEditor));
     };
-    addAndMakeVisible (insertLoadButton);
-    addAndMakeVisible (insertClearButton);
-    addAndMakeVisible (insertOpenButton);
-    addAndMakeVisible (insertBypassButton);
     insertNameLabel.setColour (juce::Label::textColourId, kAccent);
     fxStatusLabel.setColour (juce::Label::textColourId, kTextDim);
     addAndMakeVisible (insertNameLabel);
     addAndMakeVisible (fxStatusLabel);
 
     setVisible (false);
+    setTab (0);
+}
+
+void EchoPage::setTab (int newTab)
+{
+    tab = newTab == 1 ? 1 : 0;
+    const bool delayShown = tab == 0;
+
+    for (auto* c : std::initializer_list<juce::Component*> {
+             &timeKnob, &feedbackKnob, &levelKnob, &panKnob, &lowCutKnob, &highCutKnob, &pitchKnob, &fineKnob,
+             &offsetKnob, &countKnob, &timeName, &feedbackName, &levelName, &panName, &lowCutName, &highCutName,
+             &pitchName, &fineName, &offsetName, &countName, &rhythmName, &tupletName, &rhythmBox, &tupletBox,
+             &offsetReadout, &delayReadout, &tapReadout, &tapButton })
+        c->setVisible (delayShown);
+
+    for (auto& k : fxKnobs)
+    {
+        k.slider.setVisible (! delayShown);
+        k.name.setVisible (! delayShown);
+    }
+    for (auto* c : std::initializer_list<juce::Component*> {
+             &gateTitle, &compTitle, &gateOnButton, &compOnButton, &gateAutoButton, &compAutoButton,
+             &insertBypassButton, &insertLoadButton, &insertClearButton, &insertOpenButton, &insertNameLabel,
+             &fxStatusLabel })
+        c->setVisible (! delayShown);
+
+    delayTab.setColour (juce::TextButton::buttonColourId, delayShown ? kAccent.darker (0.3f) : kPanelHi);
+    fxTab.setColour (juce::TextButton::buttonColourId, delayShown ? kPanelHi : kAccent.darker (0.3f));
+    resized();
+    refresh();
+    repaint();
 }
 
 void EchoPage::setupKnob (juce::Slider& s, juce::Label& l, const juce::String& name)
@@ -457,31 +559,28 @@ void EchoPage::showEcho (int echoIndex)
     echo = juce::jlimit (1, ChouchouDelayAudioProcessor::kMaxEchoes, echoIndex);
     auto& apvts = proc.getAPVTS();
 
-    onAttach.reset(); levelAttach.reset(); pitchAttach.reset(); fineAttach.reset(); offsetAttach.reset();
-    panAttach.reset(); countAttach.reset(); rhythmAttach.reset(); tupletAttach.reset();
     gateOnAttach.reset(); compOnAttach.reset(); insertBypassAttach.reset();
-    gateAutoAttach.reset(); compAutoAttach.reset();
-    gateAmtAttach.reset(); gateThreshAttach.reset(); compThreshAttach.reset(); compRatioAttach.reset();
+    onAttach.reset();
+    timeAttach.reset(); feedbackAttach.reset(); levelAttach.reset(); panAttach.reset();
+    lowCutAttach.reset(); highCutAttach.reset(); pitchAttach.reset(); fineAttach.reset();
+    offsetAttach.reset(); countAttach.reset(); rhythmAttach.reset(); tupletAttach.reset();
 
-    onAttach     = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idOn (echo), onButton);
-    levelAttach  = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idLevel (echo), levelKnob);
-    pitchAttach  = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idPitch (echo), pitchKnob);
-    fineAttach   = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idFine (echo), fineKnob);
-    offsetAttach = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idOffset (echo), offsetKnob);
-    panAttach    = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idPan (echo), panKnob);
-    countAttach  = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idRhythmCount (echo), countKnob);
-    rhythmAttach = std::make_unique<ComboAttachment> (apvts, ChouchouDelayAudioProcessor::idRhythm (echo), rhythmBox);
-    tupletAttach = std::make_unique<ComboAttachment> (apvts, ChouchouDelayAudioProcessor::idTuplet (echo), tupletBox);
-
-    gateOnAttach = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idGateOn (echo), gateOnButton);
-    compOnAttach = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idCompOn (echo), compOnButton);
+    gateOnAttach       = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idGateOn (echo), gateOnButton);
+    compOnAttach       = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idCompOn (echo), compOnButton);
     insertBypassAttach = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idInsBypass (echo), insertBypassButton);
-    gateAmtAttach = std::make_unique<SliderAttachment> (apvts, "gateAmt", gateAmtKnob);
-    gateThreshAttach = std::make_unique<SliderAttachment> (apvts, "gateThresh", gateThreshKnob);
-    compThreshAttach = std::make_unique<SliderAttachment> (apvts, "compHighThresh", compThreshKnob);
-    compRatioAttach = std::make_unique<SliderAttachment> (apvts, "compDownRatio", compRatioKnob);
-    gateAutoAttach = std::make_unique<ButtonAttachment> (apvts, "gateAutoGain", gateAutoButton);
-    compAutoAttach = std::make_unique<ButtonAttachment> (apvts, "compAutoGain", compAutoButton);
+    onAttach       = std::make_unique<ButtonAttachment> (apvts, ChouchouDelayAudioProcessor::idOn (echo), onButton);
+    timeAttach     = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idTimeMs (echo), timeKnob);
+    feedbackAttach = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idFeedback (echo), feedbackKnob);
+    levelAttach    = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idLevel (echo), levelKnob);
+    panAttach      = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idPan (echo), panKnob);
+    lowCutAttach   = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idLowCut (echo), lowCutKnob);
+    highCutAttach  = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idHighCut (echo), highCutKnob);
+    pitchAttach    = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idPitch (echo), pitchKnob);
+    fineAttach     = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idFine (echo), fineKnob);
+    offsetAttach   = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idOffset (echo), offsetKnob);
+    countAttach    = std::make_unique<SliderAttachment> (apvts, ChouchouDelayAudioProcessor::idRhythmCount (echo), countKnob);
+    rhythmAttach   = std::make_unique<ComboAttachment> (apvts, ChouchouDelayAudioProcessor::idRhythm (echo), rhythmBox);
+    tupletAttach   = std::make_unique<ComboAttachment> (apvts, ChouchouDelayAudioProcessor::idTuplet (echo), tupletBox);
 
     title.setText ("Echo " + juce::String (echo), juce::dontSendNotification);
     setVisible (true);
@@ -503,29 +602,33 @@ void EchoPage::refresh()
     if (! isVisible())
         return;
 
-    const double sr = proc.getSampleRateSafe();
-    const double interval = proc.getIntervalSeconds();
     const double pct = proc.getEchoOffsetPercent (echo);
     const bool tempo = proc.getTempoMode() != 0;
-    const double baseSeconds = tempo
-        ? (double) proc.getEchoRhythmCount (echo) * (60.0 / (double) proc.getCurrentBpm())
-              * ChouchouDelayAudioProcessor::rhythmBeats (proc.getEchoRhythm (echo))
-              * ChouchouDelayAudioProcessor::tupletFactor (proc.getEchoTuplet (echo))
-        : (double) echo * interval;
-    const double baseSamples = juce::jmax (1.0, (double) std::llround (baseSeconds * sr));
-    const double shiftSamples = proc.getEchoDelaySamples (echo) - baseSamples;
-    const juce::String baseText = tempo
-        ? juce::String (proc.getEchoRhythmCount (echo)) + " x " + ChouchouDelayAudioProcessor::rhythmName (proc.getEchoRhythm (echo))
-              + " " + ChouchouDelayAudioProcessor::tupletName (proc.getEchoTuplet (echo))
-        : formatSeconds (interval);
+    const double delaySec = proc.getEchoTimeSeconds (echo);
+    const auto delaySamples = (juce::int64) proc.getEchoDelaySamples (echo);
 
-    offsetReadout.setText (signedString (pct, 1) + "% of " + baseText + " = "
-                               + (shiftSamples > 0 ? "+" : shiftSamples < 0 ? "-" : "")
-                               + formatSeconds (std::abs (shiftSamples) / sr) + " / "
-                               + signedString (shiftSamples, 0) + " smp",
-                           juce::dontSendNotification);
+    if (tempo)
+    {
+        offsetReadout.setText (juce::String (proc.getEchoRhythmCount (echo)) + " x "
+                                   + ChouchouDelayAudioProcessor::rhythmName (proc.getEchoRhythm (echo))
+                                   + " " + ChouchouDelayAudioProcessor::tupletName (proc.getEchoTuplet (echo))
+                                   + "  offset " + signedString (pct, 1) + "%  =  "
+                                   + formatSeconds (delaySec),
+                               juce::dontSendNotification);
+    }
+    else
+    {
+        offsetReadout.setText ("Time " + juce::String (proc.getEchoTimeMs (echo), 1) + " ms  x (1 + "
+                                   + signedString (pct, 1) + "%)  =  " + formatSeconds (delaySec)
+                                   + " / " + juce::String (delaySamples) + " smp",
+                               juce::dontSendNotification);
+    }
 
+    const float manualAlpha = tempo ? 0.35f : 1.0f;
     const float rhythmAlpha = tempo ? 1.0f : 0.35f;
+    timeKnob.setAlpha (manualAlpha);
+    timeName.setAlpha (manualAlpha);
+    tapButton.setAlpha (manualAlpha);
     rhythmBox.setAlpha (rhythmAlpha);
     rhythmName.setAlpha (rhythmAlpha);
     tupletBox.setAlpha (rhythmAlpha);
@@ -537,11 +640,21 @@ void EchoPage::refresh()
     pitchKnob.setColour (juce::Slider::rotarySliderFillColourId, pitchCol);
     fineKnob.setColour (juce::Slider::rotarySliderFillColourId, pitchCol);
 
-    juce::String info = "Time " + formatSeconds (proc.getEchoTimeSeconds (echo))
-                        + " (" + juce::String ((juce::int64) proc.getEchoDelaySamples (echo)) + " smp)   |   Gain "
-                        + gainToDbString (proc.getEchoTotalGain (echo))
+    delayReadout.setText ("Delay  " + formatSeconds (delaySec) + "   |   FB "
+                              + juce::String ((int) std::lround (proc.getEchoFeedback (echo) * 100.0f)) + "%"
+                              + "   |   HP " + juce::String (proc.getEchoLowCutHz (echo), 0) + " Hz"
+                              + "   LP " + juce::String (proc.getEchoHighCutHz (echo), 0) + " Hz",
+                          juce::dontSendNotification);
+
+    const float tapMs = proc.getEchoTapMs (echo);
+    tapReadout.setText (tapMs > 0.0f ? ("Last tap: " + juce::String (tapMs, 0) + " ms") : "Tap with mouse to set Time",
+                        juce::dontSendNotification);
+
+    juce::String info = "Gain " + gainToDbString (proc.getEchoTotalGain (echo))
                         + "  (decay " + gainToDbString (proc.getEchoDecayGain (echo))
-                        + ", level " + gainToDbString (proc.getEchoLevelGain (echo)) + ")";
+                        + ", level " + gainToDbString (proc.getEchoLevelGain (echo)) + ")"
+                        + "   |   Pitch " + signedString (proc.getEchoPitchSemitones (echo), 2) + " st"
+                        + "   |   Pan " + signedString (proc.getEchoPan (echo), 2);
     if (echo > proc.getEchoCount())
         info = "Inactive: beyond Echo Count (" + juce::String (proc.getEchoCount()) + ")   |   " + info;
     else if (echo > proc.getBufferCapacityEchoes())
@@ -554,6 +667,8 @@ void EchoPage::refresh()
     fxStatusLabel.setText (proc.getUiStatus(), juce::dontSendNotification);
     insertOpenButton.setEnabled (proc.isEchoInsertLoaded (echo));
     insertClearButton.setEnabled (proc.isEchoInsertLoaded (echo));
+    fxTab.setButtonText (proc.isEchoGateOn (echo) || proc.isEchoCompOn (echo) || proc.isEchoInsertLoaded (echo)
+                             ? "FX *" : "FX");
 }
 
 juce::Rectangle<int> EchoPage::panelBounds() const
@@ -579,82 +694,102 @@ void EchoPage::resized()
 
     auto header = r.removeFromTop (36);
     closeButton.setBounds (header.removeFromRight (36));
-    header.removeFromRight (12);
+    header.removeFromRight (8);
     nextButton.setBounds (header.removeFromRight (40).reduced (0, 4));
-    header.removeFromRight (6);
+    header.removeFromRight (4);
     prevButton.setBounds (header.removeFromRight (40).reduced (0, 4));
-    header.removeFromRight (16);
-    onButton.setBounds (header.removeFromRight (80));
+    header.removeFromRight (8);
+    tapButton.setBounds (header.removeFromRight (70).reduced (0, 4));
+    header.removeFromRight (8);
+    onButton.setBounds (header.removeFromRight (70));
+    header.removeFromRight (8);
+    fxTab.setBounds (header.removeFromRight (70).reduced (0, 4));
+    delayTab.setBounds (header.removeFromRight (70).reduced (0, 4));
     title.setBounds (header);
 
-    r.removeFromTop (8);
+    r.removeFromTop (6);
+    infoReadout.setBounds (r.removeFromBottom (20));
     fxStatusLabel.setBounds (r.removeFromBottom (18));
-    infoReadout.setBounds (r.removeFromBottom (22));
-    r.removeFromBottom (2);
-    offsetReadout.setBounds (r.removeFromBottom (24));
+    tapReadout.setBounds (fxStatusLabel.getBounds());
+    offsetReadout.setBounds (r.removeFromBottom (22));
+    delayReadout.setBounds (r.removeFromBottom (26));
     r.removeFromBottom (6);
 
-    auto fxRow = r.removeFromBottom (150);
-    auto insertRow = fxRow.removeFromBottom (40);
-    insertLoadButton.setBounds (insertRow.removeFromLeft (90).reduced (2));
-    insertClearButton.setBounds (insertRow.removeFromLeft (70).reduced (2));
-    insertOpenButton.setBounds (insertRow.removeFromLeft (80).reduced (2));
-    insertBypassButton.setBounds (insertRow.removeFromLeft (100).reduced (2));
-    insertNameLabel.setBounds (insertRow.reduced (6, 0));
-
-    auto gateCol = fxRow.removeFromLeft (fxRow.getWidth() / 2).reduced (4, 0);
-    auto compCol = fxRow.reduced (4, 0);
+    // ---- FX tab layout (same content area) ----
     {
-        auto toggles = gateCol.removeFromTop (24);
-        gateOnButton.setBounds (toggles.removeFromLeft (70));
-        gateAutoButton.setBounds (toggles.removeFromLeft (90).reduced (4, 0));
-        const int kw = gateCol.getWidth() / 2;
-        auto a = gateCol.removeFromLeft (kw).reduced (4, 0);
-        gateAmtName.setBounds (a.removeFromTop (16));
-        gateAmtKnob.setBounds (a);
-        gateThreshName.setBounds (gateCol.removeFromTop (16));
-        gateThreshKnob.setBounds (gateCol);
-    }
-    {
-        auto toggles = compCol.removeFromTop (24);
-        compOnButton.setBounds (toggles.removeFromLeft (70));
-        compAutoButton.setBounds (toggles.removeFromLeft (90).reduced (4, 0));
-        const int kw = compCol.getWidth() / 2;
-        auto a = compCol.removeFromLeft (kw).reduced (4, 0);
-        compThreshName.setBounds (a.removeFromTop (16));
-        compThreshKnob.setBounds (a);
-        compRatioName.setBounds (compCol.removeFromTop (16));
-        compRatioKnob.setBounds (compCol);
+        auto fx = r.withTrimmedBottom (26);
+        auto insertRow = fx.removeFromBottom (40);
+        insertLoadButton.setBounds (insertRow.removeFromLeft (100).reduced (2));
+        insertClearButton.setBounds (insertRow.removeFromLeft (70).reduced (2));
+        insertOpenButton.setBounds (insertRow.removeFromLeft (90).reduced (2));
+        insertBypassButton.setBounds (insertRow.removeFromLeft (100).reduced (2));
+        insertNameLabel.setBounds (insertRow.reduced (8, 0));
+
+        auto place = [] (juce::Rectangle<int> area, FxKnob* first, int n)
+        {
+            const int w = area.getWidth() / n;
+            for (int i = 0; i < n; ++i)
+            {
+                auto col = area.removeFromLeft (w).reduced (4, 0);
+                first[i].name.setBounds (col.removeFromTop (18));
+                first[i].slider.setBounds (col);
+            }
+        };
+
+        auto gateArea = fx.removeFromTop (fx.getHeight() / 2);
+        auto gateHead = gateArea.removeFromTop (26);
+        gateOnButton.setBounds (gateHead.removeFromLeft (160));
+        gateAutoButton.setBounds (gateHead.removeFromLeft (110));
+        gateTitle.setBounds (gateHead);
+        place (gateArea, &fxKnobs[0], 6);
+
+        auto compHead = fx.removeFromTop (26);
+        compOnButton.setBounds (compHead.removeFromLeft (160));
+        compAutoButton.setBounds (compHead.removeFromLeft (110));
+        compTitle.setBounds (compHead);
+        place (fx, &fxKnobs[6], 8);
     }
 
-    r.removeFromBottom (8);
-    auto row1 = r.removeFromTop (r.getHeight() / 2);
-    auto row2 = r;
-    const int knobW = row1.getWidth() / 4;
-    juce::Slider* knobs[] = { &levelKnob, &pitchKnob, &fineKnob, &panKnob };
-    juce::Label* names[] = { &levelName, &pitchName, &fineName, &panName };
+    auto row1 = r.removeFromTop (r.getHeight() / 3);
+    auto row2 = r.removeFromTop (r.getHeight() / 2);
+    auto row3 = r;
+
+    const int w1 = row1.getWidth() / 4;
+    juce::Slider* row1Knobs[] = { &timeKnob, &feedbackKnob, &levelKnob, &panKnob };
+    juce::Label* row1Names[] = { &timeName, &feedbackName, &levelName, &panName };
     for (int i = 0; i < 4; ++i)
     {
-        auto col = row1.removeFromLeft (knobW).reduced (8, 0);
-        names[i]->setBounds (col.removeFromTop (20));
-        knobs[i]->setBounds (col);
+        auto col = row1.removeFromLeft (w1).reduced (6, 0);
+        row1Names[i]->setBounds (col.removeFromTop (18));
+        row1Knobs[i]->setBounds (col.withTrimmedBottom (10));
     }
 
-    auto offsetCol = row2.removeFromLeft (knobW).reduced (8, 0);
-    offsetName.setBounds (offsetCol.removeFromTop (20));
-    offsetKnob.setBounds (offsetCol);
+    const int w2 = row2.getWidth() / 4;
+    juce::Slider* row2Knobs[] = { &lowCutKnob, &highCutKnob, &pitchKnob, &fineKnob };
+    juce::Label* row2Names[] = { &lowCutName, &highCutName, &pitchName, &fineName };
+    for (int i = 0; i < 4; ++i)
+    {
+        auto col = row2.removeFromLeft (w2).reduced (6, 0);
+        row2Names[i]->setBounds (col.removeFromTop (18));
+        row2Knobs[i]->setBounds (col.withTrimmedBottom (10));
+    }
 
-    auto countCol = row2.removeFromRight (knobW).reduced (8, 0);
-    countName.setBounds (countCol.removeFromTop (20));
+    const int w3 = row3.getWidth() / 4;
+    auto rhythmCol = row3.removeFromLeft (w3).reduced (6, 0);
+    rhythmName.setBounds (rhythmCol.removeFromTop (18));
+    rhythmBox.setBounds (rhythmCol.removeFromTop (28).reduced (4, 0));
+
+    auto countCol = row3.removeFromLeft (w3).reduced (6, 0);
+    countName.setBounds (countCol.removeFromTop (18));
     countKnob.setBounds (countCol);
 
-    auto tupletCol = row2.removeFromRight (knobW).reduced (8, 0);
-    tupletName.setBounds (tupletCol.removeFromTop (20));
-    tupletBox.setBounds (tupletCol.removeFromTop (28).reduced (6, 0));
+    auto tupletCol = row3.removeFromLeft (w3).reduced (6, 0);
+    tupletName.setBounds (tupletCol.removeFromTop (18));
+    tupletBox.setBounds (tupletCol.removeFromTop (28).reduced (4, 0));
 
-    auto rhythmCol = row2.reduced (8, 0);
-    rhythmName.setBounds (rhythmCol.removeFromTop (20));
-    rhythmBox.setBounds (rhythmCol.removeFromTop (28).reduced (6, 0));
+    auto offsetCol = row3.reduced (6, 0);
+    offsetName.setBounds (offsetCol.removeFromTop (18));
+    offsetKnob.setBounds (offsetCol);
 }
 
 void EchoPage::mouseDown (const juce::MouseEvent& e)
@@ -686,13 +821,15 @@ ChouchouDelayAudioProcessorEditor::ChouchouDelayAudioProcessorEditor (ChouchouDe
     title.setText ("chouchouDelay", juce::dontSendNotification);
     title.setFont (juce::FontOptions (26.0f, juce::Font::bold));
     addAndMakeVisible (title);
-    subtitle.setText ("multi-tap  |  pan per echo  |  manual, real-time or tap tempo", juce::dontSendNotification);
+    subtitle.setText ("multi-tap delay  |  time / feedback / filter / pan per echo  |  Tap per echo", juce::dontSendNotification);
     subtitle.setColour (juce::Label::textColourId, kTextDim);
     addAndMakeVisible (subtitle);
 
     auto& apvts = proc.getAPVTS();
     setupKnob (countKnob, countName, "Echo Count");
-    setupKnob (intervalKnob, intervalName, "Interval");
+    setupKnob (intervalKnob, intervalName, "Interval (all echoes)");
+    intervalKnob.setTooltip ("Manual mode: turning this sets the Time of every echo to n x Interval "
+                             "(echo 1 = 1 x, echo 2 = 2 x ...). Fine-tune each echo afterwards on its own page.");
     setupKnob (decayKnob, decayName, "Decay (to -80 dB)");
     setupKnob (mixKnob, mixName, "Mix (dry / wet)");
 
@@ -716,7 +853,11 @@ ChouchouDelayAudioProcessorEditor::ChouchouDelayAudioProcessorEditor (ChouchouDe
     {
         proc.tapTempo();
         if (auto* mode = proc.getAPVTS().getParameter ("tempoMode"))
+        {
+            mode->beginChangeGesture();
             mode->setValueNotifyingHost (mode->convertTo0to1 (2.0f));
+            mode->endChangeGesture();
+        }
     };
     addAndMakeVisible (tapButton);
 
@@ -725,7 +866,7 @@ ChouchouDelayAudioProcessorEditor::ChouchouDelayAudioProcessorEditor (ChouchouDe
     addAndMakeVisible (bpmReadout);
     tempoHint.setJustificationType (juce::Justification::centredLeft);
     tempoHint.setColour (juce::Label::textColourId, kTextDim);
-    tempoHint.setText ("Click Tap with the mouse for tempo. Each echo: pan, note, count, tuplet.",
+    tempoHint.setText ("Global Tap sets BPM. Open an echo and use its Tap to set that echo Time with the mouse.",
                        juce::dontSendNotification);
     addAndMakeVisible (tempoHint);
 
@@ -768,13 +909,31 @@ ChouchouDelayAudioProcessorEditor::ChouchouDelayAudioProcessorEditor (ChouchouDe
     setSize (1200, 760);
 
     timerCallback();
+    intervalParam = apvts.getParameter ("interval");
+    if (intervalParam != nullptr)
+        intervalParam->addListener (this);
     startTimerHz (20);
 }
 
 ChouchouDelayAudioProcessorEditor::~ChouchouDelayAudioProcessorEditor()
 {
     stopTimer();
+    if (intervalParam != nullptr)
+        intervalParam->removeListener (this);
     setLookAndFeel (nullptr);
+}
+
+void ChouchouDelayAudioProcessorEditor::parameterGestureChanged (int, bool starting)
+{
+    intervalGesture.store (starting);
+}
+
+void ChouchouDelayAudioProcessorEditor::parameterValueChanged (int, float)
+{
+    // Only a change made by the user (inside a gesture) re-spaces the echoes. Host automation or a
+    // preset load of the Interval must never overwrite the per-echo Times.
+    if (intervalGesture.load())
+        intervalGridPending.store (true);
 }
 
 void ChouchouDelayAudioProcessorEditor::setupKnob (juce::Slider& s, juce::Label& l, const juce::String& name)
@@ -842,6 +1001,9 @@ bool ChouchouDelayAudioProcessorEditor::keyPressed (const juce::KeyPress& key)
 
 void ChouchouDelayAudioProcessorEditor::timerCallback()
 {
+    if (intervalGridPending.exchange (false) && proc.getTempoMode() == 0)
+        proc.applyIntervalToEchoTimes();
+
     const double sr = proc.getSampleRateSafe();
     const double interval = proc.getIntervalSeconds();
     const int mode = proc.getTempoMode();

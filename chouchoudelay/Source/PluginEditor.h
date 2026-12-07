@@ -64,6 +64,8 @@ namespace chouchou_delay_ui
         void close();
         void refresh();
         int getEcho() const { return echo; }
+        void setTab (int tab);   // 0 = Delay, 1 = FX (Gate / Comp / Insert)
+        int getTab() const { return tab; }
 
         std::function<void()> onClosed;
     private:
@@ -77,33 +79,48 @@ namespace chouchou_delay_ui
         CloseButton closeButton;
         juce::TextButton prevButton { "<" }, nextButton { ">" };
         juce::ToggleButton onButton { "On" };
-        juce::Slider levelKnob, pitchKnob, fineKnob, offsetKnob, panKnob, countKnob;
-        juce::Label levelName, pitchName, fineName, offsetName, panName, countName, rhythmName, tupletName;
+        juce::TextButton tapButton { "Tap" };
+
+        juce::Slider timeKnob, feedbackKnob, levelKnob, panKnob;
+        juce::Slider lowCutKnob, highCutKnob, pitchKnob, fineKnob;
+        juce::Slider offsetKnob, countKnob;
+        juce::Label timeName, feedbackName, levelName, panName;
+        juce::Label lowCutName, highCutName, pitchName, fineName;
+        juce::Label offsetName, countName, rhythmName, tupletName;
         juce::ComboBox rhythmBox, tupletBox;
-        juce::Label offsetReadout, infoReadout;
+        juce::Label offsetReadout, infoReadout, delayReadout, tapReadout;
 
-        juce::ToggleButton gateOnButton { "Gate" }, compOnButton { "Comp" };
-        juce::Slider gateAmtKnob, gateThreshKnob, compThreshKnob, compRatioKnob;
-        juce::Label gateAmtName, gateThreshName, compThreshName, compRatioName;
-        juce::ToggleButton gateAutoButton { "Gate AG" }, compAutoButton { "Comp AG" };
-        juce::TextButton insertLoadButton { "Insert…" }, insertClearButton { "Clear" }, insertOpenButton { "Open UI" };
-        juce::ToggleButton insertBypassButton { "Ins Bypass" };
-        juce::Label insertNameLabel, fxStatusLabel;
-
-        std::unique_ptr<ButtonAttachment> onAttach, gateOnAttach, compOnAttach, insertBypassAttach;
-        std::unique_ptr<ButtonAttachment> gateAutoAttach, compAutoAttach;
-        std::unique_ptr<SliderAttachment> levelAttach, pitchAttach, fineAttach, offsetAttach, panAttach, countAttach;
-        std::unique_ptr<SliderAttachment> gateAmtAttach, gateThreshAttach, compThreshAttach, compRatioAttach;
-        std::unique_ptr<ComboAttachment> rhythmAttach, tupletAttach;
-
+        // ---- FX tab: per-echo Gate / Comp on-off + Insert, shared settings -------------------------
+        struct FxKnob
+        {
+            juce::Slider slider;
+            juce::Label name;
+            std::unique_ptr<SliderAttachment> attach;
+        };
+        std::array<FxKnob, 14> fxKnobs;   // 0-5 Gate, 6-13 Comp
+        juce::TextButton delayTab { "Delay" }, fxTab { "FX" };
+        juce::ToggleButton gateOnButton { "Gate on this echo" }, compOnButton { "Comp on this echo" };
+        juce::ToggleButton gateAutoButton { "Auto Gain" }, compAutoButton { "Auto Gain" };
+        juce::ToggleButton insertBypassButton { "Bypass" };
+        juce::TextButton insertLoadButton { "Insert..." }, insertClearButton { "Clear" }, insertOpenButton { "Open UI" };
+        juce::Label gateTitle, compTitle, insertNameLabel, fxStatusLabel;
+        std::unique_ptr<ButtonAttachment> gateOnAttach, compOnAttach, insertBypassAttach, gateAutoAttach, compAutoAttach;
         std::unique_ptr<juce::AudioProcessorEditor> insertEditor;
         std::shared_ptr<juce::AudioPluginInstance> insertKeepAlive;
         std::unique_ptr<juce::DocumentWindow> insertWindow;
+        int tab = 0;
+
+        std::unique_ptr<ButtonAttachment> onAttach;
+        std::unique_ptr<SliderAttachment> timeAttach, feedbackAttach, levelAttach, panAttach;
+        std::unique_ptr<SliderAttachment> lowCutAttach, highCutAttach, pitchAttach, fineAttach;
+        std::unique_ptr<SliderAttachment> offsetAttach, countAttach;
+        std::unique_ptr<ComboAttachment> rhythmAttach, tupletAttach;
     };
 }
 
 class ChouchouDelayAudioProcessorEditor : public juce::AudioProcessorEditor,
-                                          private juce::Timer
+                                          private juce::Timer,
+                                          private juce::AudioProcessorParameter::Listener
 {
 public:
     explicit ChouchouDelayAudioProcessorEditor (ChouchouDelayAudioProcessor&);
@@ -115,12 +132,16 @@ public:
 
 private:
     void timerCallback() override;
+    void parameterValueChanged (int, float) override;
+    void parameterGestureChanged (int, bool starting) override;
     void setupKnob (juce::Slider&, juce::Label&, const juce::String& name);
     void applyIntervalUnit();
     bool intervalInSamples() const;
     void openEcho (int echo);
 
     ChouchouDelayAudioProcessor& proc;
+    juce::RangedAudioParameter* intervalParam = nullptr;
+    std::atomic<bool> intervalGesture { false }, intervalGridPending { false };
     chouchou_delay_ui::DelayLookAndFeel lnf;
     juce::TooltipWindow tooltipWindow { this, 600 };
 

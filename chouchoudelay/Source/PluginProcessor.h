@@ -8,13 +8,17 @@
 #include <vector>
 
 class ChouchouDelayAudioProcessor : public juce::AudioProcessor,
-                                    private juce::ChangeListener
+                                    private juce::ChangeListener,
+                                    private juce::AsyncUpdater
 {
 public:
     static constexpr int    kMaxEchoes          = 32;
     static constexpr double kMaxIntervalSeconds = 10.0;
     static constexpr double kMinIntervalSeconds = 0.000005;
+    static constexpr double kMaxTimeMs          = 10000.0;
+    static constexpr double kMinTimeMs          = 0.02; // ~1 sample at 48 kHz
     static constexpr double kMaxOffsetPercent   = 50.0;
+    static constexpr float  kMaxFeedback        = 0.95f;
     static constexpr double kPitchWindowSeconds = 0.05;
     static constexpr double kMarginSeconds      = 0.05;
     static constexpr double kMinDecaySeconds    = 0.00001;
@@ -64,6 +68,10 @@ public:
     static juce::String idRhythm (int echo) { return "rhythm" + juce::String (echo); }
     static juce::String idRhythmCount (int echo) { return "rhythmN" + juce::String (echo); }
     static juce::String idTuplet (int echo) { return "tuplet" + juce::String (echo); }
+    static juce::String idTimeMs (int echo) { return "timeMs" + juce::String (echo); }
+    static juce::String idFeedback (int echo) { return "fb" + juce::String (echo); }
+    static juce::String idLowCut (int echo) { return "hp" + juce::String (echo); }
+    static juce::String idHighCut (int echo) { return "lp" + juce::String (echo); }
     static juce::String idGateOn (int echo) { return "gateOn" + juce::String (echo); }
     static juce::String idCompOn (int echo) { return "compOn" + juce::String (echo); }
     static juce::String idInsBypass (int echo) { return "insBypass" + juce::String (echo); }
@@ -92,12 +100,24 @@ public:
     int    getEchoRhythm (int echo) const;
     int    getEchoRhythmCount (int echo) const;
     int    getEchoTuplet (int echo) const;
+    float  getEchoTimeMs (int echo) const;
+    float  getEchoFeedback (int echo) const;
+    float  getEchoLowCutHz (int echo) const;
+    float  getEchoHighCutHz (int echo) const;
 
     int    getTempoMode() const;
     float  getCurrentBpm() const;
     float  getDetectedBpm() const noexcept { return detectedBpm.load(); }
     float  getTapBpm() const noexcept { return tapBpm.load(); }
     void   tapTempo() noexcept;
+    /** Same as tapTempo() with an explicit clock (milliseconds), so it can be tested. */
+    void   tapTempoAt (juce::int64 nowMs) noexcept;
+    /** Mouse tap for one echo: averages click intervals into that echo's timeMs. */
+    void   tapEchoTime (int echo) noexcept;
+    void   tapEchoTimeAt (int echo, juce::int64 nowMs) noexcept;
+    /** Interval macro: sets the Time of every echo to n x Interval (echo 1 = 1 x, echo 2 = 2 x, ...). */
+    void   applyIntervalToEchoTimes();
+    float  getEchoTapMs (int echo) const noexcept;
 
     static int computeBufferLength (int echoCapacity, double sampleRate);
     int          getBufferCapacityEchoes() const { return activeCapacity.load(); }
@@ -152,12 +172,34 @@ private:
         float  panL = 1.0f, panR = 1.0f;
     };
 
+    struct EchoFilterState
+    {
+        juce::dsp::StateVariableTPTFilter<float> hp[2], lp[2];
+        float lastHpHz = -1.0f, lastLpHz = -1.0f;
+        float fbPrev[2] { 0.0f, 0.0f };
+        void prepare (double sr, int blockSize);
+        void reset();
+        void processSample (int chans, float hpHz, float lpHz, float& l, float& r);
+    };
+
     struct EchoFxChain
     {
         TapGateEngine gate;
         TapCompEngine comp;
         EchoInsertSlot insert;
         juce::AudioBuffer<float> buf;
+        EchoFilterState filter;
+        juce::AudioBuffer<float> align;   // delays this echo so every echo has the same FX latency
+        int alignPos = 0, alignPad = 0;
+    };
+
+    struct EchoTapClock
+    {
+        juce::int64 lastMs = 0;
+        std::array<double, 4> hist {};
+        int pos = 0;
+        int intervals = 0;
+        float lastMsValue = 0.0f;
     };
 
     class ResizeWorker : public juce::Thread
@@ -183,6 +225,9 @@ private:
     void prepareEchoFx (double sr, int blockSize, int numChannels);
     void applyFxFftSizes();
     void updateReportedLatency();
+    int  computeEchoLatencies (int* own, int echoCount) const;
+    void alignEcho (EchoFxChain& fx, int numChannels, int numSamples, int pad);
+    void handleAsyncUpdate() override;
     void processEchoFx (int tapIndex, int numSamples, int numChannels, juce::MidiBuffer& midi);
     void changeListenerCallback (juce::ChangeBroadcaster* source) override;
     uint64_t beginInsertLoad (int echo);
@@ -199,7 +244,9 @@ private:
     std::atomic<float>* pMix       = nullptr;
     std::atomic<float>* pTempoMode = nullptr;
     std::array<std::atomic<float>*, kMaxEchoes> pOn {}, pPitch {}, pFine {}, pLevel {}, pOffset {}, pPan {}, pRhythm {}, pRhythmCount {}, pTuplet {};
+    std::array<std::atomic<float>*, kMaxEchoes> pTimeMs {}, pFeedback {}, pLowCut {}, pHighCut {};
     std::array<std::atomic<float>*, kMaxEchoes> pGateOn {}, pCompOn {}, pInsBypass {};
+    std::array<EchoTapClock, kMaxEchoes> echoTapClocks {};
 
     std::atomic<float>* pGateAmt = nullptr;
     std::atomic<float>* pGateThresh = nullptr;
@@ -255,6 +302,8 @@ private:
     juce::AudioBuffer<float> wetSumBuf;
     juce::AudioBuffer<float> insertScratch;
     juce::AudioBuffer<float> dryDelayBuf;
+    juce::AudioBuffer<float> drySnapBuf;
+    static constexpr int kMaxAlignSamples = 16384;
     int dryDelayWrite = 0;
     int dryDelaySize = 0;
     int preparedBlockSize = 512;
