@@ -49,30 +49,32 @@ if(NOT PROJECT_IS_TOP_LEVEL)
     return()
 endif()
 
-juce_add_console_app(TimbreSelfTest PRODUCT_NAME "TimbreSelfTest")
-juce_generate_juce_header(TimbreSelfTest)
+if(CHOUCHOU_BUILD_TESTS)
+    juce_add_console_app(TimbreSelfTest PRODUCT_NAME "TimbreSelfTest")
+    juce_generate_juce_header(TimbreSelfTest)
 
-target_sources(TimbreSelfTest
-    PRIVATE
-        Tools/TimbreSelfTest/main.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-)
+    target_sources(TimbreSelfTest
+        PRIVATE
+            Tools/TimbreSelfTest/main.cpp
+            Source/PluginProcessor.cpp
+            Source/PluginEditor.cpp
+    )
 
-target_include_directories(TimbreSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_include_directories(TimbreSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
-target_compile_definitions(TimbreSelfTest
-    PRIVATE
-        CHOUCHOU_TIMBRE_SELFTEST=1
-        JUCE_MODAL_LOOPS_PERMITTED=1
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-)
+    target_compile_definitions(TimbreSelfTest
+        PRIVATE
+            CHOUCHOU_TIMBRE_SELFTEST=1
+            JUCE_MODAL_LOOPS_PERMITTED=1
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+    )
 
-target_link_libraries(TimbreSelfTest
-    PRIVATE
-        juce::juce_audio_utils
-        juce::juce_dsp
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags
-)
+    target_link_libraries(TimbreSelfTest
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags
+    )
+endif()

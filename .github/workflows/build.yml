@@ -52,10 +52,12 @@ jobs:
             # Unsigned AAX, PACE-signed afterwards on a Windows machine with the iLok.
             EXTRA+=(-DCHOUCHOU_BUILD_AAX=ON)
           fi
+          # All plugins once; skip SelfTest/EditorSnapshot duplicates to cut CI time.
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
               -DCHOUCHOU_JUCE_DIR="$DEPS/JUCE" \
               -DCHOUCHOU_ARA_SDK_DIR="$DEPS/ARA_SDK" \
               -DCHOUCHOU_COPY_AFTER_BUILD=OFF \
+              -DCHOUCHOU_BUILD_TESTS=OFF \
               "${EXTRA[@]}"
 
       - name: Build

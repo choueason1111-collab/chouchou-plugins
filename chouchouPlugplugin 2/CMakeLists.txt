@@ -79,68 +79,70 @@ if(NOT PROJECT_IS_TOP_LEVEL)
 endif()
 
 #------------------------------------------------------------------------------
-# Offline ARA smoke test (SpectraLayers + embedded host) — no Audition
-#------------------------------------------------------------------------------
-juce_add_console_app(chouchouARASelfTest
-    PRODUCT_NAME "chouchouARASelfTest"
-    NEEDS_CURL FALSE
-    NEEDS_WEB_BROWSER FALSE
-)
+if(CHOUCHOU_BUILD_TESTS)
+    # Offline ARA smoke test (SpectraLayers + embedded host) — no Audition
+    #------------------------------------------------------------------------------
+    juce_add_console_app(chouchouARASelfTest
+        PRODUCT_NAME "chouchouARASelfTest"
+        NEEDS_CURL FALSE
+        NEEDS_WEB_BROWSER FALSE
+    )
 
-juce_generate_juce_header(chouchouARASelfTest)
+    juce_generate_juce_header(chouchouARASelfTest)
 
-target_sources(chouchouARASelfTest
-    PRIVATE
-        Tools/ARASelfTest/main.cpp
-        Source/ARAHostSupport.cpp
-)
+    target_sources(chouchouARASelfTest
+        PRIVATE
+            Tools/ARASelfTest/main.cpp
+            Source/ARAHostSupport.cpp
+    )
 
-target_include_directories(chouchouARASelfTest
-    PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/Source"
-)
+    target_include_directories(chouchouARASelfTest
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source"
+    )
 
-target_compile_definitions(chouchouARASelfTest
-    PRIVATE
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_PLUGINHOST_VST3=1
-        JUCE_PLUGINHOST_AU=1
-        JUCE_PLUGINHOST_VST=0
-        JUCE_PLUGINHOST_ARA=1
-        JUCE_DISPLAY_SPLASH_SCREEN=0
-        JUCE_MODAL_LOOPS_PERMITTED=1
-)
+    target_compile_definitions(chouchouARASelfTest
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_PLUGINHOST_VST3=1
+            JUCE_PLUGINHOST_AU=1
+            JUCE_PLUGINHOST_VST=0
+            JUCE_PLUGINHOST_ARA=1
+            JUCE_DISPLAY_SPLASH_SCREEN=0
+            JUCE_MODAL_LOOPS_PERMITTED=1
+    )
 
-target_link_libraries(chouchouARASelfTest
-    PRIVATE
-        juce::juce_audio_utils
-    PUBLIC
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags
-)
+    target_link_libraries(chouchouARASelfTest
+        PRIVATE
+            juce::juce_audio_utils
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags
+    )
 
-if(APPLE)
-    target_compile_options(chouchouARASelfTest PRIVATE -Wno-deprecated-declarations)
-endif()
+    if(APPLE)
+        target_compile_options(chouchouARASelfTest PRIVATE -Wno-deprecated-declarations)
+    endif()
 
-#------------------------------------------------------------------------------
-# Offline rack self-test, linked against the plug-in's current shared code
-#------------------------------------------------------------------------------
-add_executable(chouchouRackSelfTest EXCLUDE_FROM_ALL Tools/RackSelfTest/main.cpp)
+    #------------------------------------------------------------------------------
+    # Offline rack self-test, linked against the plug-in's current shared code
+    #------------------------------------------------------------------------------
+    add_executable(chouchouRackSelfTest EXCLUDE_FROM_ALL Tools/RackSelfTest/main.cpp)
 
-target_include_directories(chouchouRackSelfTest
-    PRIVATE
-        $<TARGET_PROPERTY:chouchouPlugplugin2,INCLUDE_DIRECTORIES>
-)
+    target_include_directories(chouchouRackSelfTest
+        PRIVATE
+            $<TARGET_PROPERTY:chouchouPlugplugin2,INCLUDE_DIRECTORIES>
+    )
 
-target_compile_definitions(chouchouRackSelfTest
-    PRIVATE
-        $<TARGET_PROPERTY:chouchouPlugplugin2,COMPILE_DEFINITIONS>
-)
+    target_compile_definitions(chouchouRackSelfTest
+        PRIVATE
+            $<TARGET_PROPERTY:chouchouPlugplugin2,COMPILE_DEFINITIONS>
+    )
 
-target_link_libraries(chouchouRackSelfTest PRIVATE chouchouPlugplugin2)
+    target_link_libraries(chouchouRackSelfTest PRIVATE chouchouPlugplugin2)
 
-if(APPLE)
-    target_compile_options(chouchouRackSelfTest PRIVATE -Wno-deprecated-declarations)
+    if(APPLE)
+        target_compile_options(chouchouRackSelfTest PRIVATE -Wno-deprecated-declarations)
+    endif()
 endif()

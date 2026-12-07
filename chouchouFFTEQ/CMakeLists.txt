@@ -38,27 +38,29 @@ target_link_libraries(chouchouFFTEQ
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-juce_add_console_app(FFTEQSelfTest PRODUCT_NAME "FFTEQSelfTest")
-juce_generate_juce_header(FFTEQSelfTest)
+if(CHOUCHOU_BUILD_TESTS)
+    juce_add_console_app(FFTEQSelfTest PRODUCT_NAME "FFTEQSelfTest")
+    juce_generate_juce_header(FFTEQSelfTest)
 
-target_sources(FFTEQSelfTest
-    PRIVATE
-        Tools/FFTEQSelfTest/main.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp)
+    target_sources(FFTEQSelfTest
+        PRIVATE
+            Tools/FFTEQSelfTest/main.cpp
+            Source/PluginProcessor.cpp
+            Source/PluginEditor.cpp)
 
-target_include_directories(FFTEQSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_include_directories(FFTEQSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
-target_compile_definitions(FFTEQSelfTest
-    PRIVATE
-        JucePlugin_Name="chouchouFFTEQ"
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_compile_definitions(FFTEQSelfTest
+        PRIVATE
+            JucePlugin_Name="chouchouFFTEQ"
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_MODAL_LOOPS_PERMITTED=1)
 
-target_link_libraries(FFTEQSelfTest
-    PRIVATE
-        juce::juce_audio_utils
-        juce::juce_dsp
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags)
+    target_link_libraries(FFTEQSelfTest
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+endif()

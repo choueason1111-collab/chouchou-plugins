@@ -46,26 +46,28 @@ target_link_libraries(chouchouAnalyser
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-set(CHOUCHOU_ANALYSER_TEST_DEFS
-    JucePlugin_Name="chouchouAnalyser"
-    JucePlugin_Manufacturer="chouchou"
-    JucePlugin_PluginCode=0x63416e61
-    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
+if(CHOUCHOU_BUILD_TESTS)
+    set(CHOUCHOU_ANALYSER_TEST_DEFS
+        JucePlugin_Name="chouchouAnalyser"
+        JucePlugin_Manufacturer="chouchou"
+        JucePlugin_PluginCode=0x63416e61
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
 
-juce_add_console_app(AnalyserSelfTest PRODUCT_NAME "AnalyserSelfTest")
-juce_generate_juce_header(AnalyserSelfTest)
-target_sources(AnalyserSelfTest PRIVATE Tools/AnalyserSelfTest/main.cpp ${CHOUCHOU_ANALYSER_SOURCES})
-target_include_directories(AnalyserSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-target_compile_definitions(AnalyserSelfTest PRIVATE ${CHOUCHOU_ANALYSER_TEST_DEFS})
-target_link_libraries(AnalyserSelfTest PRIVATE
-    juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    juce_add_console_app(AnalyserSelfTest PRODUCT_NAME "AnalyserSelfTest")
+    juce_generate_juce_header(AnalyserSelfTest)
+    target_sources(AnalyserSelfTest PRIVATE Tools/AnalyserSelfTest/main.cpp ${CHOUCHOU_ANALYSER_SOURCES})
+    target_include_directories(AnalyserSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(AnalyserSelfTest PRIVATE ${CHOUCHOU_ANALYSER_TEST_DEFS})
+    target_link_libraries(AnalyserSelfTest PRIVATE
+        juce::juce_audio_utils juce::juce_dsp
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
-juce_add_console_app(AnalyserEditorSnapshot PRODUCT_NAME "AnalyserEditorSnapshot")
-juce_generate_juce_header(AnalyserEditorSnapshot)
-target_sources(AnalyserEditorSnapshot PRIVATE Tools/EditorSnapshot/main.cpp ${CHOUCHOU_ANALYSER_SOURCES})
-target_include_directories(AnalyserEditorSnapshot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-target_compile_definitions(AnalyserEditorSnapshot PRIVATE ${CHOUCHOU_ANALYSER_TEST_DEFS})
-target_link_libraries(AnalyserEditorSnapshot PRIVATE
-    juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    juce_add_console_app(AnalyserEditorSnapshot PRODUCT_NAME "AnalyserEditorSnapshot")
+    juce_generate_juce_header(AnalyserEditorSnapshot)
+    target_sources(AnalyserEditorSnapshot PRIVATE Tools/EditorSnapshot/main.cpp ${CHOUCHOU_ANALYSER_SOURCES})
+    target_include_directories(AnalyserEditorSnapshot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(AnalyserEditorSnapshot PRIVATE ${CHOUCHOU_ANALYSER_TEST_DEFS})
+    target_link_libraries(AnalyserEditorSnapshot PRIVATE
+        juce::juce_audio_utils juce::juce_dsp
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()

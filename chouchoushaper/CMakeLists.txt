@@ -56,31 +56,33 @@ if(NOT PROJECT_IS_TOP_LEVEL)
     return()
 endif()
 
-juce_add_console_app(ShaperSelfTest PRODUCT_NAME "ShaperSelfTest")
-juce_generate_juce_header(ShaperSelfTest)
+if(CHOUCHOU_BUILD_TESTS)
+    juce_add_console_app(ShaperSelfTest PRODUCT_NAME "ShaperSelfTest")
+    juce_generate_juce_header(ShaperSelfTest)
 
-target_sources(ShaperSelfTest
-    PRIVATE
-        Tools/ShaperSelfTest/main.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp
-        Source/ScopeView.cpp
-)
+    target_sources(ShaperSelfTest
+        PRIVATE
+            Tools/ShaperSelfTest/main.cpp
+            Source/PluginProcessor.cpp
+            Source/PluginEditor.cpp
+            Source/ScopeView.cpp
+    )
 
-target_include_directories(ShaperSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_include_directories(ShaperSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
-target_compile_definitions(ShaperSelfTest
-    PRIVATE
-        CHOUCHOU_SHAPER_SELFTEST=1
-        JUCE_MODAL_LOOPS_PERMITTED=1
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-)
+    target_compile_definitions(ShaperSelfTest
+        PRIVATE
+            CHOUCHOU_SHAPER_SELFTEST=1
+            JUCE_MODAL_LOOPS_PERMITTED=1
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+    )
 
-target_link_libraries(ShaperSelfTest
-    PRIVATE
-        juce::juce_audio_utils
-        juce::juce_dsp
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags
-)
+    target_link_libraries(ShaperSelfTest
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags
+    )
+endif()

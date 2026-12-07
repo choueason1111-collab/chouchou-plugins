@@ -38,28 +38,30 @@ target_link_libraries(AIFFT1
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-juce_add_console_app(AIFFTMixSelfTest PRODUCT_NAME "AIFFTMixSelfTest")
-juce_generate_juce_header(AIFFTMixSelfTest)
+if(CHOUCHOU_BUILD_TESTS)
+    juce_add_console_app(AIFFTMixSelfTest PRODUCT_NAME "AIFFTMixSelfTest")
+    juce_generate_juce_header(AIFFTMixSelfTest)
 
-target_sources(AIFFTMixSelfTest
-    PRIVATE
-        Tools/MixSelfTest/main.cpp
-        Source/PluginProcessor.cpp
-        Source/PluginEditor.cpp)
+    target_sources(AIFFTMixSelfTest
+        PRIVATE
+            Tools/MixSelfTest/main.cpp
+            Source/PluginProcessor.cpp
+            Source/PluginEditor.cpp)
 
-target_include_directories(AIFFTMixSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_include_directories(AIFFTMixSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
-target_compile_definitions(AIFFTMixSelfTest
-    PRIVATE
-        JucePlugin_Name="AIFFT1"
-        CHOUCHOU_AIFFT_TEST=1
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_MODAL_LOOPS_PERMITTED=1)
+    target_compile_definitions(AIFFTMixSelfTest
+        PRIVATE
+            JucePlugin_Name="AIFFT1"
+            CHOUCHOU_AIFFT_TEST=1
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+            JUCE_MODAL_LOOPS_PERMITTED=1)
 
-target_link_libraries(AIFFTMixSelfTest
-    PRIVATE
-        juce::juce_audio_utils
-        juce::juce_dsp
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_warning_flags)
+    target_link_libraries(AIFFTMixSelfTest
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+endif()

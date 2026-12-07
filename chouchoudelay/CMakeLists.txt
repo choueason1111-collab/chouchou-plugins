@@ -48,29 +48,31 @@ target_link_libraries(chouchouDelay
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-juce_add_console_app(DelaySelfTest PRODUCT_NAME "DelaySelfTest")
-juce_generate_juce_header(DelaySelfTest)
-target_sources(DelaySelfTest PRIVATE Tools/DelaySelfTest/main.cpp ${CHOUCHOU_DELAY_SOURCES})
-target_include_directories(DelaySelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-target_compile_definitions(DelaySelfTest PRIVATE
-    JucePlugin_Name="chouchouDelay"
-    JucePlugin_Manufacturer="chouchou"
-    JucePlugin_PluginCode=0x63446c79
-    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
-    JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST=0)
-target_link_libraries(DelaySelfTest PRIVATE
-    juce::juce_audio_utils juce::juce_dsp
-    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+if(CHOUCHOU_BUILD_TESTS)
+    juce_add_console_app(DelaySelfTest PRODUCT_NAME "DelaySelfTest")
+    juce_generate_juce_header(DelaySelfTest)
+    target_sources(DelaySelfTest PRIVATE Tools/DelaySelfTest/main.cpp ${CHOUCHOU_DELAY_SOURCES})
+    target_include_directories(DelaySelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(DelaySelfTest PRIVATE
+        JucePlugin_Name="chouchouDelay"
+        JucePlugin_Manufacturer="chouchou"
+        JucePlugin_PluginCode=0x63446c79
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST=0)
+    target_link_libraries(DelaySelfTest PRIVATE
+        juce::juce_audio_utils juce::juce_dsp
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
-juce_add_console_app(DelayEditorSnapshot PRODUCT_NAME "DelayEditorSnapshot")
-juce_generate_juce_header(DelayEditorSnapshot)
-target_sources(DelayEditorSnapshot PRIVATE Tools/EditorSnapshot/main.cpp ${CHOUCHOU_DELAY_SOURCES})
-target_include_directories(DelayEditorSnapshot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-target_compile_definitions(DelayEditorSnapshot PRIVATE
-    JucePlugin_Name="chouchouDelay"
-    JucePlugin_Manufacturer="chouchou"
-    JucePlugin_PluginCode=0x63446c79
-    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
-    JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST=0)
-target_link_libraries(DelayEditorSnapshot PRIVATE
-    juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    juce_add_console_app(DelayEditorSnapshot PRODUCT_NAME "DelayEditorSnapshot")
+    juce_generate_juce_header(DelayEditorSnapshot)
+    target_sources(DelayEditorSnapshot PRIVATE Tools/EditorSnapshot/main.cpp ${CHOUCHOU_DELAY_SOURCES})
+    target_include_directories(DelayEditorSnapshot PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(DelayEditorSnapshot PRIVATE
+        JucePlugin_Name="chouchouDelay"
+        JucePlugin_Manufacturer="chouchou"
+        JucePlugin_PluginCode=0x63446c79
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1
+        JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_PLUGINHOST_VST=0)
+    target_link_libraries(DelayEditorSnapshot PRIVATE
+        juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()

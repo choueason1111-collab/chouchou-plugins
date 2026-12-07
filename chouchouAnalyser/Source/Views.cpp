@@ -189,7 +189,16 @@ void PanelHolder::detach()
     window->setResizable (true, true);
     window->setContentNonOwned (&content, false);
     window->setBounds (bounds);
-    window->onClose = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<PanelHolder> (this)] { if (safe != nullptr) safe->attach(); }); };
+    // MSVC rejects SafePointer init-capture inside a nested lambda; bind first.
+    window->onClose = [this]
+    {
+        juce::Component::SafePointer<PanelHolder> safe (this);
+        juce::MessageManager::callAsync ([safe]
+        {
+            if (safe != nullptr)
+                safe->attach();
+        });
+    };
     window->onBounds = [this] { saveBounds(); };
     window->setVisible (true);
     window->addToDesktop (window->getDesktopWindowStyleFlags());
