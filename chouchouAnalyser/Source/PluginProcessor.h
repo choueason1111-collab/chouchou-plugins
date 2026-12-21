@@ -119,6 +119,7 @@ public:
     bool  uiBool (const juce::String& id, bool def) const;
     juce::int64 uiInt64 (const juce::String& id, juce::int64 def) const;
     juce::String uiString (const juce::String& id, const juce::String& def) const;
+    bool  uiHas (const juce::String& id) const;
     void setUi (const juce::String& id, const juce::var& v);
     void applyUiToCore();
     juce::ValueTree uiSnapshot() const;

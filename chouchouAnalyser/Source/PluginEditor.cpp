@@ -261,7 +261,7 @@ void ChouchouAnalyserEditor::setMaximised (PanelHolder* h)
 juce::String ChouchouAnalyserEditor::statusText (const Snapshot& s) const
 {
     juce::String t = "A: ";
-    t << (s.aStatus == 0 ? "sidechain disabled" : (s.aStatus == 1 ? "no signal" : "active"));
+    t << (s.aStatus == 0 ? "sidechain disabled (Key Input in Pro Tools)" : (s.aStatus == 1 ? "no signal" : "active"));
     t << "   |   " << juce::String (s.fs, 0) << " Hz";
     t << "   |   " << (s.hostValid ? (s.playing ? "host playing" : "host stopped") : "free-running");
     t << "   |   " << timeString ((double) proc.core().writePosition() / s.fs);
@@ -277,6 +277,8 @@ void ChouchouAnalyserEditor::timerCallback()
     status.setText (statusText (*snap), juce::dontSendNotification);
     status.setColour (juce::Label::textColourId, snap->overflow > 0 ? theme::clip : (snap->aStatus == 2 ? theme::text : theme::trans));
     if (freezeButton.getToggleState() != proc.core().isFrozen()) freezeButton.setToggleState (proc.core().isFrozen(), juce::dontSendNotification);
+    wavePanel->syncControls();
+    for (auto& s : spectra) s->syncControls();
 
     // in auto mode the core owns the offset: mirror it into the saved state / slider
     if (proc.uiBool ("alignAuto", false) && proc.uiInt ("alignOffset", 0) != snap->alignOffset)

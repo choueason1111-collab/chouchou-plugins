@@ -33,7 +33,9 @@ ChouchouAnalyserAudioProcessor::ChouchouAnalyserAudioProcessor()
     : AudioProcessor (BusesProperties()
                      .withInput ("Input", juce::AudioChannelSet::stereo(), true)
                      .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                     .withInput ("Sidechain A", juce::AudioChannelSet::stereo(), false)),
+                     // Mono default: Pro Tools / AAX can only attach a mono Key Input.
+                     // Stereo sidechain stays available for hosts that negotiate it.
+                     .withInput ("Sidechain A", juce::AudioChannelSet::mono(), false)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
     pTrimA = apvts.getRawParameterValue (kTrimA);
@@ -120,10 +122,12 @@ void ChouchouAnalyserAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
     if (n <= 0) return;
 
     auto main = getBusBuffer (buffer, true, 0);
-    const bool scEnabled = getBusCount (true) > 1 && getBus (true, 1) != nullptr && getBus (true, 1)->isEnabled();
-    // no copy of an AudioBuffer here (a copy would allocate on the audio thread): the sidechain view is built in place
-    juce::AudioBuffer<float> sc = scEnabled ? getBusBuffer (buffer, true, 1) : juce::AudioBuffer<float>();
-    const bool haveSc = scEnabled && sc.getNumChannels() > 0;
+    const int mainCh = main.getNumChannels();
+    const int totalIn = getTotalNumInputChannels();
+    // Prefer the channels the host actually delivered. AAX Key Input is mono and sits
+    // right after the main bus; the bus-enable flag can lag the audio callback.
+    const bool haveSc = mainCh > 0 && totalIn > mainCh && buffer.getNumChannels() >= totalIn;
+    const bool scEnabled = haveSc;
 
     chouan::BlockInfo bi;
     bi.sampleRate = sr;
@@ -150,10 +154,10 @@ void ChouchouAnalyserAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
         }
     }
 
-    const float* bL = main.getReadPointer (0);
+    const float* bL = main.getNumChannels() > 0 ? main.getReadPointer (0) : zeros.data();
     const float* bR = main.getNumChannels() > 1 ? main.getReadPointer (1) : bL;
-    const float* aL = haveSc ? sc.getReadPointer (0) : zeros.data();
-    const float* aR = haveSc ? (sc.getNumChannels() > 1 ? sc.getReadPointer (1) : sc.getReadPointer (0)) : zeros.data();
+    const float* aL = haveSc ? buffer.getReadPointer (mainCh) : zeros.data();
+    const float* aR = haveSc ? (totalIn > mainCh + 1 ? buffer.getReadPointer (mainCh + 1) : aL) : zeros.data();
 
     // capture first (the audio is not modified unless the monitor is on)
     const int seg = (int) zeros.size();
@@ -181,7 +185,7 @@ void ChouchouAnalyserAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
         for (int c = 0; c < chans; ++c)
         {
             float* out = main.getWritePointer (c);
-            const float* a = (c == 0 || sc.getNumChannels() < 2) ? aL : aR;
+            const float* a = (c == 0) ? aL : aR;
             for (int i = 0; i < n; ++i)
             {
                 const double b = out[i], aa = haveSc ? (c == 0 ? aL[i] : aR[i]) : 0.0;
@@ -222,6 +226,11 @@ juce::String ChouchouAnalyserAudioProcessor::uiString (const juce::String& id, c
 {
     const juce::ScopedLock sl (uiLock);
     return uiTree.hasProperty (id) ? uiTree.getProperty (id).toString() : def;
+}
+bool ChouchouAnalyserAudioProcessor::uiHas (const juce::String& id) const
+{
+    const juce::ScopedLock sl (uiLock);
+    return uiTree.hasProperty (id);
 }
 
 void ChouchouAnalyserAudioProcessor::setUi (const juce::String& id, const juce::var& v)

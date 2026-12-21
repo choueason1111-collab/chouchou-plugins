@@ -136,7 +136,11 @@ void SpectrumPanel::syncControls()
     for (auto* t : { &showA, &showB, &showDelta, &peaks, &hold, &avg, &mx_, &refs, &fill, &harm, &unwrap, &lr }) t->sync();
 }
 
-void SpectrumPanel::timerCallback() { if (isShowing()) repaint(); }
+void SpectrumPanel::timerCallback()
+{
+    syncControls();
+    if (isShowing()) repaint();
+}
 
 void SpectrumPanel::resized()
 {

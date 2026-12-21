@@ -154,6 +154,7 @@ public:
     // ruler ticks for a viewport: x is in plot pixels, labels carry enough decimals to tell neighbours apart
     static std::vector<Tick> rulerTicks (const WaveViewport& vp, double fs, int widthPx);
     void fitAll();
+    bool followOn() const;
     void setSelection (int64_t a, int64_t b);          // timeline samples
     bool getSelection (int64_t& a, int64_t& b) const;
     void clearSelection();

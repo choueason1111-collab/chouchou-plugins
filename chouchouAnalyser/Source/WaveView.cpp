@@ -6,7 +6,7 @@ static const char* kChanNames[] = { "L", "R", "M", "S" };
 
 WavePanel::WavePanel (Proc& p)
     : proc (p),
-      follow (p, "wv_follow", "Follow", true, [this]
+      follow (p, "wv_follow", "Follow", false, [this]
       {
           if (! this->follow.getToggleState())
               proc.setUi ("wv_end", (juce::int64) vp.t1);       // keep the view where it is
@@ -47,6 +47,7 @@ WavePanel::WavePanel (Proc& p)
     vIn.setTooltip ("Vertical zoom in (also: Cmd/Alt + wheel, or wheel / drag on the amplitude axis)");
     vOut.setTooltip ("Vertical zoom out");
     vReset.setTooltip ("Vertical zoom back to full scale (also: double-click the amplitude axis)");
+    follow.setTooltip ("Follow the playhead. Leave this off to keep the waveform where you placed it.");
     fit.onClick = [this] { fitAll(); };
     clearSel.onClick = [this] { clearSelection(); };
     loopSel.onClick = [this]
@@ -68,6 +69,8 @@ void WavePanel::syncControls()
 }
 
 int64_t WavePanel::playhead() const { return wasFrozen ? frozenPos : proc.core().writePosition(); }
+
+bool WavePanel::followOn() const { return proc.uiBool ("wv_follow", false); }
 
 static constexpr int kRuler = 20, kAxis = 44;
 
@@ -129,8 +132,16 @@ void WavePanel::computeTarget()
     const int64_t span = juce::jlimit<int64_t> (WaveViewport::kMinSpan, WaveViewport::kMaxSpan,
                                                 (int64_t) std::llround (juce::jlimit (0.0005, 600.0, (double) proc.uiFloat ("wv_span", 8.0f)) * fs));
     const int64_t wp = playhead();
-    const bool follows = proc.uiBool ("wv_follow", true);
-    const int64_t end = follows ? wp : proc.uiInt64 ("wv_end", wp);
+    const bool follows = followOn();
+    int64_t end = wp;
+    if (! follows)
+    {
+        // A missing end must freeze the current view. Falling back to the playhead
+        // would keep scrolling even though Follow is off.
+        if (! proc.uiHas ("wv_end"))
+            proc.setUi ("wv_end", (juce::int64) wp);
+        end = proc.uiInt64 ("wv_end", wp);
+    }
     tvp.set (end - span, end);
     tvp.setWidth ((float) juce::jmax (1, plotArea().getWidth()));
 }
@@ -142,7 +153,7 @@ void WavePanel::refreshViewport()
     logSpan = std::log ((double) tvp.span());
     dispEnd = (double) tvp.t1;
     lastTSpan = (double) tvp.span(); lastTEnd = (double) tvp.t1;
-    lastFollow = proc.uiBool ("wv_follow", true);
+    lastFollow = followOn();
     dispLogV = std::log (targetVerticalGain()); vVel = 0.0;
     dispInit = true; animating = false; anchorMode = false; spanVel = endVel = 0.0;
 }
@@ -164,7 +175,7 @@ void WavePanel::advanceView (double dt)
 {
     computeTarget();
     const double tSpan = (double) tvp.span(), tEnd = (double) tvp.t1;
-    const bool follows = proc.uiBool ("wv_follow", true);
+    const bool follows = followOn();
     if (! dispInit || follows != lastFollow || dt <= 0.0 || dt > 0.5
         || std::abs (std::log (tSpan / std::max (1.0, lastTSpan))) > 8.0)
     {
@@ -267,7 +278,7 @@ std::vector<WavePanel::Tick> WavePanel::rulerTicks (const WaveViewport& v, doubl
 void WavePanel::zoom (double factor)
 {
     computeTarget();
-    const bool follows = proc.uiBool ("wv_follow", true);
+    const bool follows = followOn();
     tvp.zoom (factor, follows ? tvp.width : tvp.width * 0.5f);
     proc.setUi ("wv_span", (double) tvp.span() / proc.core().sampleRate());
     if (! follows) proc.setUi ("wv_end", (juce::int64) tvp.t1);
@@ -286,8 +297,8 @@ void WavePanel::fitAll()
         if (r.valid[i]) { first = wp - back + (int64_t) ((double) i * (double) back / 256.0); break; }
     first = std::min (first, wp - (int64_t) (0.05 * fs));
     proc.setUi ("wv_span", (double) (wp - first) / fs);
-    proc.setUi ("wv_follow", true);
-    follow.sync();
+    if (! followOn())
+        proc.setUi ("wv_end", (juce::int64) wp);     // Fit never turns Follow on
 }
 
 // ------------------------------------------------------------------ painting
@@ -626,7 +637,7 @@ void WavePanel::paint (juce::Graphics& g)
     // status line
     g.setFont (11.0f);
     g.setColour (theme::dim);
-    const bool follows = proc.uiBool ("wv_follow", true);
+    const bool follows = followOn();
     juce::String st = "span " + juce::String ((double) vp.span() / fs, vp.span() < fs ? 4 : 2) + " s  |  " + (follows ? "follow" : "free") + (core.isFrozen() ? "  |  FROZEN" : "") + (preFader() ? "  |  PRE-FADER" : "  |  post-fader")
                     + (std::abs (verticalGain() - 1.0) > 0.005 ? "  |  V x" + juce::String (verticalGain(), verticalGain() < 10.0 ? 2 : 1) + " (" + juce::String (20.0 * std::log10 (verticalGain()), 1) + " dB)" : juce::String())
                     + (snap != nullptr && snap->playing ? "  |  host playing" : "");
@@ -685,7 +696,7 @@ void WavePanel::mouseDrag (const juce::MouseEvent& e)
             if (shift == 0) break;
             const int64_t end = vp.t1 + shift;
             const int64_t limit = playhead() + vp.span() / 2;
-            if (proc.uiBool ("wv_follow", true)) { proc.setUi ("wv_follow", false); follow.sync(); }
+            if (followOn()) { proc.setUi ("wv_follow", false); follow.sync(); }
             proc.setUi ("wv_end", (juce::int64) std::min (end, limit));
             break;
         }
@@ -746,7 +757,7 @@ void WavePanel::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
         return;
     }
     const double fs = proc.core().sampleRate();
-    const bool follows = proc.uiBool ("wv_follow", true);
+    const bool follows = followOn();
     if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
     {
         const double d = std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY;
@@ -765,6 +776,7 @@ void WavePanel::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 
 void WavePanel::timerCallback()
 {
+    syncControls();
     if (isShowing()) repaint();
     const int hz = animating ? 60 : 30;                // smoother frames only while the view is gliding
     if (hz != currentHz) { currentHz = hz; startTimerHz (hz); }

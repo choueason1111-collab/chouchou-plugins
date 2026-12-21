@@ -25,7 +25,7 @@ std::vector<MeasurePanel::Row> MeasurePanel::buildRows() const
     const double fs = s.fs;
 
     head ("Status");
-    add ("Sidechain A", s.aStatus == 0 ? "bus disabled (enable the sidechain input in the host)" : (s.aStatus == 1 ? "enabled, no signal" : "active"));
+    add ("Sidechain A", s.aStatus == 0 ? "bus disabled (enable the sidechain / Key Input in the host)" : (s.aStatus == 1 ? "enabled, no signal" : "active"));
     add ("Sample rate / position", juce::String (fs, 0) + " Hz", timeString ((double) core.writePosition() / fs), s.hostValid ? (s.playing ? "host playing" : "host stopped") : "free-running timeline");
     if (s.overflow > 0) add ("Capture overflow", juce::String ((juce::int64) s.overflow) + " blocks dropped (the newest were dropped)");
 

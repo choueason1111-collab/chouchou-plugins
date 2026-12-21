@@ -307,6 +307,26 @@ int main (int argc, char** argv)
         expect (wave.currentViewport().span() > (int64_t) (13.0 * kFs), "Fit shows the whole capture");
         proc.setUi ("wv_span", 2.0);
     }
+    // Follow stays off unless the user turns the button on
+    {
+        ChouchouAnalyserAudioProcessor fresh;
+        expect (! fresh.uiBool ("wv_follow", false), "Follow is off until the user turns it on");
+        proc.setUi ("wv_follow", false);
+        proc.setUi ("wv_end", juce::var());
+        wave.refreshViewport();
+        const int64_t held = wave.currentViewport().t1;
+        Audio more = makeAudio (0.5);
+        feed (proc, more, 0, (int) more.aL.size());
+        wave.refreshViewport();
+        expect (wave.currentViewport().t1 == held, "Follow off: the view stays put even when wv_end was missing");
+        expect (wave.currentViewport().t1 < proc.core().writePosition(), "Follow off: the right edge is no longer the playhead");
+        proc.setUi ("wv_follow", false);
+        wave.fitAll();
+        expect (! proc.uiBool ("wv_follow", false), "Fit does not turn Follow on");
+        proc.setUi ("wv_follow", true);
+        proc.setUi ("wv_span", 2.0);
+        wave.refreshViewport();
+    }
     // freeze: the viewport stays put while new audio arrives
     {
         proc.core().setFrozen (true);
@@ -896,9 +916,12 @@ int main (int argc, char** argv)
         click (*findText (wv, "-"));
         click (*findText (wv, "-"));
         expect (std::abs (proc.uiFloat ("wv_span", 0.0f) - 8.0f) < 0.02f, "'-' zooms out");
+        proc.setUi ("wv_follow", false);
         click (*findText (wv, "Fit"));
         wv.refreshViewport();
         expect (wv.currentViewport().span() > (int64_t) (13.0 * kFs), "'Fit' shows the whole capture");
+        expect (! proc.uiBool ("wv_follow", false), "'Fit' leaves Follow off");
+        proc.setUi ("wv_follow", true);
         wv.setSelection (1000, 90000);
         click (*findText (wv, "Clear In/Out"));
         int64_t a = 0, b = 0;
@@ -1033,7 +1056,7 @@ int main (int argc, char** argv)
         wv.mouseDown (mouseAt (wv, mid, mid, false));
         wv.mouseDrag (mouseAt (wv, mid + juce::Point<float> (150.0f, 0.0f), mid, true));
         wv.mouseUp (mouseAt (wv, mid + juce::Point<float> (150.0f, 0.0f), mid, true));
-        expect (! proc.uiBool ("wv_follow", true) && proc.uiInt64 ("wv_end", 0) < proc.core().writePosition(), "dragging the waveform pans it and leaves follow mode");
+        expect (! proc.uiBool ("wv_follow", false) && proc.uiInt64 ("wv_end", 0) < proc.core().writePosition(), "dragging the waveform pans it and leaves follow mode");
         proc.setUi ("wv_follow", true);
         wv.syncControls();
         // selection in the ruler

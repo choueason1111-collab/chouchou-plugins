@@ -211,6 +211,41 @@ void testPassthroughAndBuses()
         expect (p2.core().getSnapshot()->aStatus == 0, "sidechain bus disabled -> status 'disabled'");
     }
 
+    // Pro Tools / AAX Key Input is mono and sits after the main stereo bus
+    {
+        ChouchouAnalyserAudioProcessor pSc;
+        expect (pSc.getBus (true, 1) != nullptr && pSc.getBus (true, 1)->getDefaultLayout() == juce::AudioChannelSet::mono(),
+                "default sidechain layout is mono (AAX / Pro Tools Key Input)");
+        juce::AudioProcessor::BusesLayout lSc;
+        lSc.inputBuses.add (juce::AudioChannelSet::stereo());
+        lSc.inputBuses.add (juce::AudioChannelSet::mono());
+        lSc.outputBuses.add (juce::AudioChannelSet::stereo());
+        expect (pSc.checkBusesLayoutSupported (lSc), "stereo main + mono sidechain layout supported");
+        pSc.setBusesLayout (lSc);
+        pSc.setRateAndBufferSizeDetails (kFs, 512);
+        pSc.prepareToPlay (kFs, 512);
+        pSc.stopWorker();
+        juce::AudioBuffer<float> buf (3, 4800);
+        for (int i = 0; i < 4800; ++i)
+        {
+            buf.setSample (0, i, 0.11f);
+            buf.setSample (1, i, -0.11f);
+            buf.setSample (2, i, 0.4f * (float) std::sin (0.07 * i));
+        }
+        juce::MidiBuffer midi;
+        pSc.processBlock (buf, midi);
+        pSc.drainNow();
+        pSc.core().publishNow();
+        expect (pSc.core().getSnapshot()->aStatus == 2, "mono Key Input with signal -> A active");
+        PeakPyramid::Result r;
+        pSc.core().queryWave (gA, chL, pSc.core().writePosition() - 4800, pSc.core().writePosition(), 8, r);
+        float mx = 0; for (auto v : r.mx) mx = std::max (mx, v);
+        expect (mx > 0.3f, "mono sidechain audio is captured on A");
+        pSc.core().queryWave (gA, chR, pSc.core().writePosition() - 4800, pSc.core().writePosition(), 8, r);
+        float mxR = 0; for (auto v : r.mx) mxR = std::max (mxR, v);
+        expect (mxR > 0.3f, "mono sidechain is copied to A right");
+    }
+
     // mono layout
     {
         ChouchouAnalyserAudioProcessor p3;
