@@ -11,8 +11,8 @@ namespace choucp
 {
 enum class Tool { Select, Point, Draw, Drag, Hand, MultiPoint, Move, Brush, Erase, MultiRange, NonContig, Zoom };
 enum class ChannelView { Overlay, Split, Left, Right, Mid, Side };
-enum class SnapMode { None, Sample, Zero, Grid };
-enum class RulerMode { Time, Index };
+enum class SnapMode { None, Sample, Zero, Grid, Beat };
+enum class RulerMode { Time, Index, Bars, Timeline };
 enum class AmpScale { Normalized, Decibel, Percent, Pcm16 };
 
 class WaveView : public juce::Component,
@@ -130,6 +130,7 @@ private:
     std::vector<double> ampTicks (int lane, std::vector<juce::String>& labels) const;
     void timeTicks (std::vector<double>& major, std::vector<double>& minor, std::vector<juce::String>& labels) const;
     double sampleRate() const;
+    void paintTransportMarks (juce::Graphics& g, int n);
 
     void paintRuler (juce::Graphics& g, int n, double fs);
     void paintAmpRuler (juce::Graphics& g);

@@ -95,7 +95,7 @@ ChouchouCouperEditor::ChouchouCouperEditor (ChouchouCouperAudioProcessor& p)
     };
     followMode.addItemList ({ "Follow off", "Follow page", "Follow scroll" }, 1);
     followMode.setSelectedId (1, juce::dontSendNotification);
-    followMode.setTooltip ("Auto-scroll with the host playhead (F cycles)");
+    followMode.setTooltip ("Auto-scroll with the playhead, DAW or plugin (F cycles)");
     followMode.onChange = [this]
     {
         wave.setFollowMode ((FollowMode) juce::jmax (0, followMode.getSelectedItemIndex()));
@@ -132,12 +132,13 @@ ChouchouCouperEditor::ChouchouCouperEditor (ChouchouCouperAudioProcessor& p)
     channelView.addItemList ({ "Overlay", "Split", "Left", "Right", "Mid", "Side" }, 1);
     channelView.setSelectedItemIndex (0);
     channelView.onChange = [this] { wave.setChannelView ((ChannelView) channelView.getSelectedItemIndex()); };
-    snapMode.addItemList ({ "Snap none", "Snap sample", "Snap zero", "Snap grid" }, 1);
+    snapMode.addItemList ({ "Snap none", "Snap sample", "Snap zero", "Snap grid", "Snap beat" }, 1);
     snapMode.setSelectedItemIndex (1);
     snapMode.onChange = [this] { wave.setSnap ((SnapMode) snapMode.getSelectedItemIndex()); };
-    rulerMode.addItemList ({ "Time ruler", "Index ruler" }, 1);
+    rulerMode.addItemList ({ "Time ruler", "Index ruler", "Bars ruler", "Timeline ruler" }, 1);
     rulerMode.setSelectedItemIndex (0);
-    rulerMode.onChange = [this] { wave.setRulerMode (rulerMode.getSelectedItemIndex() == 0 ? RulerMode::Time : RulerMode::Index); };
+    rulerMode.setTooltip ("Time = file time, Index = samples, Bars = DAW bars|beats|ticks, Timeline = DAW time");
+    rulerMode.onChange = [this] { wave.setRulerMode ((RulerMode) juce::jmax (0, rulerMode.getSelectedItemIndex())); };
     deleteMode.addItemList ({ "Delete: zero", "Delete: remove", "Delete: interp" }, 1);
     deleteMode.setSelectedItemIndex (0);
     numericRep.addItemList ({ "Float32", "Float64", "PCM16", "PCM24", "PCM32" }, 1);
@@ -279,6 +280,48 @@ ChouchouCouperEditor::ChouchouCouperEditor (ChouchouCouperAudioProcessor& p)
     syncToolButtons();
 
     bind (helpBtn, [this] { showShortcutHelp(); });
+
+    bind (startBtn, [this] { proc.returnToStart(); });
+    bind (playBtn, [this]
+    {
+        if (! proc.play()) setTransportMessage ("The DAW is playing: use its transport");
+    });
+    bind (pauseBtn, [this] { proc.pause(); });
+    bind (stopBtn, [this] { proc.stop(); });
+    bind (playSelBtn, [this] { transportPlaySelection(); });
+    bind (loopBtn, [this] { proc.setLoop (loopBtn.getToggleState()); });
+    bind (linkBtn, [this] { if (linkBtn.getToggleState()) proc.locate (proc.document().getCursor()); });
+    bind (syncSelBtn, [] {});
+    bind (anchorBtn, [this]
+    {
+        proc.setAnchorToHostPosition();
+        setTransportMessage ("File start anchored at " + nav::formatTime (proc.getAnchorSeconds(), 3) + " on the DAW timeline");
+    });
+    for (auto* b : { &loopBtn, &linkBtn, &syncSelBtn })
+        b->setClickingTogglesState (true);
+    linkBtn.setToggleState (true, juce::dontSendNotification);
+    syncSelBtn.setToggleState (true, juce::dontSendNotification);
+    startBtn.setTooltip ("Back to the start of the clip / file (Return)");
+    playBtn.setTooltip ("Play / stop (Space). In ARA it starts the DAW transport");
+    pauseBtn.setTooltip ("Pause / resume at the current position (Alt+Space)");
+    stopBtn.setTooltip ("Stop and return to where playback started (Space)");
+    playSelBtn.setTooltip ("Play the selection (Shift+Space)");
+    loopBtn.setTooltip ("Loop the selection, or the whole clip (L). In ARA it sets the DAW cycle");
+    linkBtn.setTooltip ("Link the edit cursor and the playhead: moving the cursor moves the DAW playhead");
+    syncSelBtn.setTooltip ("Follow the DAW: selecting a clip or a time range in the DAW selects it here (ARA)");
+    anchorBtn.setTooltip ("Insert mode: the file starts at the current DAW position (saved with the session)");
+    for (auto* l : { &posLabel, &barsLabel, &tempoLabel, &modeLabel })
+    {
+        l->setColour (juce::Label::textColourId, theme::text());
+        addAndMakeVisible (*l);
+    }
+    posLabel.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 16.0f, juce::Font::bold));
+    barsLabel.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 16.0f, juce::Font::bold));
+    tempoLabel.setFont (juce::FontOptions (13.0f));
+    modeLabel.setFont (juce::FontOptions (12.0f));
+    posLabel.setTooltip ("Playhead (or cursor) on the DAW timeline");
+    barsLabel.setTooltip ("Bars | beats | ticks (960 per beat), from the DAW tempo map");
+    modeLabel.setJustificationType (juce::Justification::centredRight);
     fitBtn.setTooltip ("Whole file (\\, Cmd+0, Alt+A, double-click)");
     fitSelBtn.setTooltip ("Zoom to selection (Z). E / Alt+F toggles back");
     zoomCurBtn.setTooltip ("1 sample per pixel at the cursor. Cmd+Up = sample level");
@@ -422,6 +465,13 @@ ChouchouCouperEditor::ChouchouCouperEditor (ChouchouCouperAudioProcessor& p)
     restoreLayout();
     applyUiColours();
     syncNavControls();
+    if (auto* view = getARAEditorView())
+    {
+        view->addListener (this);
+        onNewSelection (view->getViewSelection());
+    }
+    proc.updateSync();
+    refreshTransport();
     startTimerHz (30);
     refreshHistory();
     refreshInspector();
@@ -506,15 +556,24 @@ void ChouchouCouperEditor::bindDocument()
 {
     auto* doc = &proc.document();
     if (boundDoc == doc) return;
+    const bool switching = boundDoc != nullptr;
     if (boundDoc != nullptr) boundDoc->onChanged = {};
     boundDoc = doc;
     boundDoc->onChanged = [this] { juce::MessageManager::callAsync ([this] { refreshHistory(); refreshInspector(); wave.repaint(); }); };
+    lastCursor = doc->getCursor();
     fittedOnce = false;
+    if (switching && doc->isLoaded() && wave.getWidth() > 0)
+    {
+        wave.zoomToFit();
+        fittedOnce = true;
+        refreshHistory();
+    }
 }
 
 ChouchouCouperEditor::~ChouchouCouperEditor()
 {
     saveLayout();
+    if (auto* view = getARAEditorView()) view->removeListener (this);
     if (boundDoc != nullptr) boundDoc->onChanged = {};
     stopTimer();
 }
@@ -523,6 +582,9 @@ void ChouchouCouperEditor::applyUiColours()
 {
     title.setColour (juce::Label::textColourId, theme::text());
     status.setColour (juce::Label::textColourId, theme::dim());
+    for (auto* l : { &posLabel, &barsLabel, &tempoLabel })
+        l->setColour (juce::Label::textColourId, theme::text());
+    modeLabel.setColour (juce::Label::textColourId, theme::dim());
     for (auto* c : getChildren())
         if (auto* b = dynamic_cast<juce::TextButton*> (c))
         {
@@ -563,14 +625,94 @@ void ChouchouCouperEditor::showShortcutHelp()
 void ChouchouCouperEditor::timerCallback()
 {
     bindDocument();
-    if (isARAEditorView()) proc.document();
+    auto& doc = proc.document();
+    if (doc.isLoaded())
+    {
+        if (doc.hasSelection()) proc.setLoopRange (doc.selectionStart(), doc.selectionEnd() + 1);
+        else proc.setLoopRange (0, doc.getNumSamples());
+    }
+    proc.updateSync();
+    const int cur = doc.getCursor();
+    if (cur != lastCursor)
+    {
+        lastCursor = cur;
+        if (linkBtn.getToggleState() && doc.isLoaded()) proc.locate (cur);
+    }
     wave.followPlayback();
+    refreshTransport();
     if (juce::Component::getCurrentlyFocusedComponent() == nullptr && wave.isShowing())
         wave.grabKeyboardFocus();
     wave.repaint();
 }
 
 void ChouchouCouperEditor::changeListenerCallback (juce::ChangeBroadcaster*) {}
+
+void ChouchouCouperEditor::onNewSelection (const juce::ARAViewSelection& selection)
+{
+    if (! syncSelBtn.getToggleState()) return;
+    proc.selectFromHost (selection);
+    bindDocument();
+    lastCursor = proc.document().getCursor();
+    refreshInspector();
+    wave.repaint();
+}
+
+void ChouchouCouperEditor::transportPlaySelection()
+{
+    auto& doc = proc.document();
+    const bool ok = doc.hasSelection() ? proc.playRange (doc.selectionStart(), doc.selectionEnd() + 1) : proc.play();
+    if (! ok) setTransportMessage ("The DAW is playing: use its transport");
+}
+
+void ChouchouCouperEditor::setTransportMessage (const juce::String& text)
+{
+    transportMessage = text;
+    transportMessageTicks = 90;
+    refreshTransport();
+}
+
+void ChouchouCouperEditor::refreshTransport()
+{
+    using Mode = ChouchouCouperAudioProcessor::SyncMode;
+    const auto mode = proc.syncMode();
+    const auto ph = proc.playheadView();
+    const auto& tl = proc.timelineMap();
+    const auto& tm = proc.tempoMap();
+    const auto h = proc.hostInfo();
+    auto& doc = proc.document();
+
+    const double index = ph.index >= 0.0 ? ph.index : (double) doc.getCursor();
+    const double sec = tl.secondsAt (index);
+    posLabel.setText (nav::formatTime (sec, 3), juce::dontSendNotification);
+    barsLabel.setText (tm.formatBarBeat (sec), juce::dontSendNotification);
+    juce::String tempoText = juce::String (tm.bpmAt (sec), 2) + " bpm  " + tm.signatureText (sec);
+    if (mode == Mode::Standalone) tempoText << "  (no DAW)";
+    if (h.recording) tempoText << "  REC";
+    tempoLabel.setText (tempoText, juce::dontSendNotification);
+
+    juce::String modeText;
+    if (transportMessageTicks > 0)
+    {
+        --transportMessageTicks;
+        modeText = transportMessage;
+    }
+    else
+    {
+        modeText = proc.syncModeText() + "  -  ";
+        modeText << (proc.isRunning() ? (ph.fromHost ? "DAW playing" : "Playing") : proc.isPaused() ? "Paused" : "Stopped");
+        if (h.looping) modeText << "  (DAW loop)";
+    }
+    modeLabel.setText (modeText, juce::dontSendNotification);
+
+    const bool control = proc.canControlTransport() && doc.isLoaded();
+    for (auto* b : { &startBtn, &playBtn, &pauseBtn, &stopBtn, &playSelBtn })
+        b->setEnabled (control);
+    playBtn.setToggleState (proc.isRunning(), juce::dontSendNotification);
+    pauseBtn.setToggleState (proc.isPaused(), juce::dontSendNotification);
+    loopBtn.setToggleState (proc.isLoopOn(), juce::dontSendNotification);
+    anchorBtn.setEnabled (mode == Mode::HostInsert);
+    syncSelBtn.setEnabled (mode == Mode::AraHost || mode == Mode::AraLocal);
+}
 
 void ChouchouCouperEditor::refreshHistory()
 {
@@ -668,6 +810,15 @@ void ChouchouCouperEditor::resized()
     place4 (zoomPreset, 76); place4 (followMode, 108); place4 (ampScale, 70);
     gotoBox.setBounds (bar4.reduced (1, 0));
 
+    auto bar5 = r.removeFromTop (28).reduced (6, 1);
+    auto place5 = [&] (juce::Component& c, int w) { c.setBounds (bar5.removeFromLeft (w).reduced (1, 0)); };
+    place5 (startBtn, 30); place5 (playBtn, 46); place5 (pauseBtn, 50); place5 (stopBtn, 44); place5 (playSelBtn, 62);
+    place5 (loopBtn, 46); place5 (linkBtn, 42); place5 (syncSelBtn, 62); place5 (anchorBtn, 56);
+    bar5.removeFromLeft (8);
+    place5 (posLabel, 112); place5 (barsLabel, 112);
+    place5 (tempoLabel, 170);
+    modeLabel.setBounds (bar5.reduced (1, 0));
+
     status.setBounds (r.removeFromBottom (20).reduced (8, 0));
     wave.setBounds (r.reduced (6, 3));
     if (! fittedOnce && proc.document().isLoaded() && wave.getWidth() > 0)
@@ -733,5 +884,27 @@ bool ChouchouCouperEditor::keyPressed (const juce::KeyPress& k)
     { applyBtn.triggerClick(); return true; }
     if (k == juce::KeyPress::escapeKey)
     { cancelBtn.triggerClick(); return true; }
+
+    const auto mods = k.getModifiers();
+    // As a plain insert the DAW keeps its own Space / Return shortcuts.
+    const bool ownsKeys = proc.syncMode() != ChouchouCouperAudioProcessor::SyncMode::HostInsert;
+    if (k.getKeyCode() == juce::KeyPress::spaceKey && ! mods.isCommandDown() && ! mods.isCtrlDown() && ownsKeys)
+    {
+        if (mods.isShiftDown()) transportPlaySelection();
+        else if (mods.isAltDown()) proc.pause();
+        else proc.togglePlayStop();
+        refreshTransport();
+        return true;
+    }
+    if (k.getKeyCode() == juce::KeyPress::returnKey && ! mods.isAnyModifierKeyDown() && ownsKeys)
+    { proc.returnToStart(); return true; }
+    const int kc = k.getKeyCode();
+    if (kc > 0 && kc < 256 && juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) kc) == 'l'
+        && ! mods.isCommandDown() && ! mods.isAltDown() && ! mods.isCtrlDown())
+    {
+        proc.setLoop (! proc.isLoopOn());
+        refreshTransport();
+        return true;
+    }
     return false;
 }

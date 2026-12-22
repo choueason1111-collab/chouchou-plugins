@@ -25,13 +25,9 @@ void CouperPlaybackRenderer::prepareToPlay (double sampleRateIn, int maximumSamp
     numChannels = numChannelsIn;
     sampleRate = sampleRateIn;
     maximumSamplesPerBlock = maximumSamplesPerBlockIn;
-    tempBuffer = std::make_unique<juce::AudioBuffer<float>> (numChannels, maximumSamplesPerBlock);
 }
 
-void CouperPlaybackRenderer::releaseResources()
-{
-    tempBuffer.reset();
-}
+void CouperPlaybackRenderer::releaseResources() {}
 
 bool CouperPlaybackRenderer::processBlock (juce::AudioBuffer<float>& buffer,
                                            juce::AudioProcessor::Realtime,
@@ -51,29 +47,22 @@ bool CouperPlaybackRenderer::processBlock (juce::AudioBuffer<float>& buffer,
     for (const auto* playbackRegion : getPlaybackRegions<juce::ARAPlaybackRegion>())
     {
         const auto playbackSampleRange = playbackRegion->getSampleRange (sampleRate, juce::ARAPlaybackRegion::IncludeHeadAndTail::no);
-        auto renderRange = blockRange.getIntersectionWith (playbackSampleRange);
+        const auto renderRange = blockRange.getIntersectionWith (playbackSampleRange);
         if (renderRange.isEmpty()) continue;
 
         auto* modification = playbackRegion->getAudioModification<CouperAudioModification>();
         if (modification == nullptr || ! modification->document.isLoaded()) continue;
 
         const auto& doc = modification->document;
-        const juce::int64 startInMod = playbackRegion->getStartInAudioModificationSamples();
-        const int numSamplesToRead = (int) renderRange.getLength();
-        const int startInBuffer = (int) (renderRange.getStart() - blockRange.getStart());
-        const juce::int64 startInSource = renderRange.getStart() - playbackSampleRange.getStart() + startInMod;
+        const juce::ScopedTryReadLock docLock (doc.getLock());
+        if (! docLock.isLocked()) continue;
 
-        const juce::ScopedReadLock sl (doc.getLock());
-        const auto& play = doc.playback();
-        const int n = play.getNumSamples();
-        const int chs = juce::jmin (buffer.getNumChannels(), play.getNumChannels());
-        for (int i = 0; i < numSamplesToRead; ++i)
-        {
-            const juce::int64 src = startInSource + i;
-            if (src < 0 || src >= n) continue;
-            for (int c = 0; c < chs; ++c)
-                buffer.addSample (c, startInBuffer + i, play.getSample (c, (int) src));
-        }
+        const double srcRate = juce::jmax (1.0, doc.getSampleRate());
+        const double step = srcRate / sampleRate;
+        double pos = playbackRegion->getStartInAudioModificationTime() * srcRate
+                   + (double) (renderRange.getStart() - playbackSampleRange.getStart()) * step;
+        sync::renderInto (doc.playback(), buffer, (int) (renderRange.getStart() - blockRange.getStart()),
+                          (int) renderRange.getLength(), pos, step, {});
     }
     return true;
 }
@@ -138,6 +127,11 @@ void CouperDocumentController::notifyModificationEdited (CouperAudioModification
 
 CouperAudioModification* CouperDocumentController::getActiveModification()
 {
+    if (auto* a = active.load())
+    {
+        ensureSamplesLoaded (a);
+        return a;
+    }
     auto* doc = getDocument();
     if (doc == nullptr) return nullptr;
     for (auto* source : doc->getAudioSources<juce::ARAAudioSource>())
@@ -145,9 +139,90 @@ CouperAudioModification* CouperDocumentController::getActiveModification()
         const auto& mods = source->getAudioModifications<CouperAudioModification>();
         if (mods.empty()) continue;
         ensureSamplesLoaded (mods.front());
+        active.store (mods.front());
         return mods.front();
     }
     return nullptr;
+}
+
+void CouperDocumentController::setActiveModification (CouperAudioModification* mod)
+{
+    if (mod == nullptr) return;
+    ensureSamplesLoaded (mod);
+    active.store (mod);
+}
+
+void CouperDocumentController::willDestroyAudioModification (juce::ARAAudioModification* mod)
+{
+    if (active.load() == mod) active.store (nullptr);
+    if (selectedRegion != nullptr && selectedRegion->getAudioModification() == mod) selectedRegion = nullptr;
+}
+
+void CouperDocumentController::willDestroyPlaybackRegion (juce::ARAPlaybackRegion* region)
+{
+    if (selectedRegion == region) selectedRegion = nullptr;
+}
+
+juce::ARAPlaybackRegion* CouperDocumentController::regionFor (CouperAudioModification* mod, double hostSeconds) const
+{
+    if (mod == nullptr) return nullptr;
+    const auto& regions = mod->getPlaybackRegions<juce::ARAPlaybackRegion>();
+    for (auto* r : regions)
+        if (hostSeconds >= r->getStartInPlaybackTime() && hostSeconds < r->getEndInPlaybackTime())
+            return r;
+    if (selectedRegion != nullptr && selectedRegion->getAudioModification() == mod)
+        return selectedRegion;
+    return regions.empty() ? nullptr : regions.front();
+}
+
+sync::TimelineMap CouperDocumentController::timelineFor (CouperAudioModification* mod, double hostSeconds) const
+{
+    sync::TimelineMap m;
+    if (mod == nullptr) return m;
+    m.docRate = mod->document.isLoaded() ? mod->document.getSampleRate()
+                                         : (mod->getAudioSource() != nullptr ? mod->getAudioSource()->getSampleRate() : 48000.0);
+    if (auto* r = regionFor (mod, hostSeconds))
+    {
+        m.playStart = r->getStartInPlaybackTime();
+        m.playEnd = r->getEndInPlaybackTime();
+        m.docStart = r->getStartInAudioModificationTime() * m.docRate;
+        m.fromRegion = true;
+    }
+    return m;
+}
+
+bool CouperDocumentController::readTempoMap (CouperAudioModification* mod, double hostSeconds, sync::TempoMap& out) const
+{
+    auto* region = regionFor (mod, hostSeconds);
+    if (region == nullptr || region->getRegionSequence() == nullptr) return false;
+    auto* context = region->getRegionSequence()->getMusicalContext();
+    if (context == nullptr) return false;
+
+    const ARA::PlugIn::HostContentReader<ARA::kARAContentTypeTempoEntries> tempoReader (context);
+    if (! tempoReader || tempoReader.getEventCount() < 2) return false;
+    std::vector<sync::TempoPoint> points;
+    for (ARA::ARAInt32 i = 0; i < tempoReader.getEventCount(); ++i)
+    {
+        const auto e = tempoReader.getDataForEvent (i);
+        points.push_back ({ e.timePosition, e.quarterPosition });
+    }
+    std::vector<sync::BarSig> sigs;
+    const ARA::PlugIn::HostContentReader<ARA::kARAContentTypeBarSignatures> barReader (context);
+    if (barReader)
+        for (ARA::ARAInt32 i = 0; i < barReader.getEventCount(); ++i)
+        {
+            const auto e = barReader.getDataForEvent (i);
+            sigs.push_back ({ e.position, (int) e.numerator, (int) e.denominator });
+        }
+    out.setTempo (std::move (points));
+    out.setBars (std::move (sigs));
+    return true;
+}
+
+ARA::PlugIn::HostPlaybackController* CouperDocumentController::hostPlayback()
+{
+    auto* dc = getDocumentController();
+    return dc != nullptr ? dc->getHostPlaybackController() : nullptr;
 }
 
 bool CouperDocumentController::doRestoreObjectsFromStream (juce::ARAInputStream& input, const juce::ARARestoreObjectsFilter* filter) noexcept

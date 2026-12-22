@@ -9,7 +9,8 @@
 class ChouchouCouperEditor : public juce::AudioProcessorEditor,
                              public juce::AudioProcessorEditorARAExtension,
                              private juce::Timer,
-                             private juce::ChangeListener
+                             private juce::ChangeListener,
+                             private juce::ARAEditorView::Listener
 {
 public:
     explicit ChouchouCouperEditor (ChouchouCouperAudioProcessor&);
@@ -22,6 +23,10 @@ public:
 private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void onNewSelection (const juce::ARAViewSelection& selection) override;
+    void transportPlaySelection();
+    void refreshTransport();
+    void setTransportMessage (const juce::String& text);
     void bindDocument();
     void refreshHistory();
     void refreshInspector();
@@ -66,6 +71,10 @@ private:
     juce::TextButton goIndexBtn { "Go n" }, setValBtn { "Set val" }, selTimeBtn { "Sel time" }, selAmpBtn { "Sel amp" }, selFormBtn { "Sel f" };
     juce::OwnedArray<juce::TextButton> toolBtns;
 
+    juce::TextButton startBtn { "|<" }, playBtn { "Play" }, pauseBtn { "Pause" }, stopBtn { "Stop" }, playSelBtn { "Play sel" };
+    juce::TextButton loopBtn { "Loop" }, linkBtn { "Link" }, syncSelBtn { "Sync sel" }, anchorBtn { "Anchor" };
+    juce::Label posLabel, barsLabel, tempoLabel, modeLabel;
+
     struct HistoryModel : public juce::ListBoxModel
     {
         explicit HistoryModel (ChouchouCouperAudioProcessor& p) : proc (p) {}
@@ -84,6 +93,9 @@ private:
 
     std::unique_ptr<juce::FileChooser> chooser;
     choucp::SampleDocument* boundDoc = nullptr;
+    int lastCursor = -1;
+    juce::String transportMessage;
+    int transportMessageTicks = 0;
     bool fittedOnce = false;
     bool inspectorVisible = true;
     bool opsVisible = true;

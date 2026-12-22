@@ -363,8 +363,9 @@ void WaveView::followPlayback()
         lastLength = n;
         viewChanged();
     }
-    if (followMode != FollowMode::Off && proc.isHostPlaying()
-        && nav::follow (view, (double) proc.getPlayheadSample(), followMode, n, waveWidth()))
+    const auto ph = proc.playheadView();
+    if (followMode != FollowMode::Off && ph.running && ph.index >= 0.0
+        && nav::follow (view, ph.index, followMode, n, waveWidth()))
         viewChanged();
 }
 
@@ -441,6 +442,17 @@ int WaveView::snapIndex (int i) const
         const int g = juce::jmax (1, (int) std::lround (view.spp * 8.0));
         return juce::jlimit (0, doc.getNumSamples() - 1, ((i + g / 2) / g) * g);
     }
+    if (snap == SnapMode::Beat)
+    {
+        const auto& tl = proc.timelineMap();
+        const auto& tm = proc.tempoMap();
+        const double q = tm.quartersAt (tl.secondsAt ((double) i));
+        const auto bb = tm.barBeatAt (q);
+        const double barStart = tm.quartersOfBar (bb.bar);
+        const double beatQ = 4.0 / (double) tm.sigAt (q).den;
+        const double snapped = barStart + std::round ((q - barStart) / beatQ) * beatQ;
+        return juce::jlimit (0, doc.getNumSamples() - 1, (int) std::lround (tl.docIndexAt (tm.secondsAt (snapped))));
+    }
     return i;
 }
 
@@ -494,6 +506,31 @@ void WaveView::timeTicks (std::vector<double>& major, std::vector<double>& minor
     const double fs = sampleRate();
     const double vis = nav::visibleSamples (view, waveWidth());
     const double rough = 90.0 * view.spp;
+    const auto& tl = proc.timelineMap();
+    if (ruler == RulerMode::Bars)
+    {
+        std::vector<double> majS, minS;
+        proc.tempoMap().ticks (tl.secondsAt (view.viewStart), tl.secondsAt (view.viewStart + vis),
+                               70.0 * view.spp / juce::jmax (1.0, tl.docRate), majS, minS, labels);
+        for (double s : majS) major.push_back (tl.docIndexAt (s));
+        for (double s : minS) minor.push_back (tl.docIndexAt (s));
+        return;
+    }
+    if (ruler == RulerMode::Timeline)
+    {
+        const double rate = juce::jmax (1.0, tl.docRate);
+        const double step = nav::niceTimeStep (rough / rate);
+        const int tdec = nav::timeDecimals (step);
+        const double t0 = tl.secondsAt (view.viewStart), t1 = tl.secondsAt (view.viewStart + vis);
+        const auto k0 = (juce::int64) std::floor (t0 / step), k1 = (juce::int64) std::ceil (t1 / step);
+        for (auto k = k0; k <= k1 && k - k0 < 400; ++k)
+        {
+            major.push_back (tl.docIndexAt ((double) k * step));
+            labels.push_back (nav::formatTime ((double) k * step, tdec));
+            for (int j = 1; j < 5; ++j) minor.push_back (tl.docIndexAt (((double) k + j / 5.0) * step));
+        }
+        return;
+    }
     double stepS = 1.0;
     int div = 5, dec = 0;
     bool timeMode = ruler == RulerMode::Time;
@@ -603,6 +640,34 @@ void WaveView::paintRuler (juce::Graphics& g, int n, double fs)
         g.drawText (labels[k], (int) x + 3, rulerR.getY(), 90, rulerR.getHeight() - 6, juce::Justification::centredLeft);
     }
 
+    {
+        const float top = (float) rulerR.getY();
+        if (proc.isLoopOn())
+        {
+            const auto lr = proc.getLoopRange();
+            const float x0 = sampleToX (lr.getStart()), x1 = sampleToX (lr.getEnd());
+            g.setColour (theme::play().withAlpha (0.75f));
+            g.fillRect (juce::Rectangle<float> (x0, top, juce::jmax (1.0f, x1 - x0), 4.0f));
+        }
+        double h0 = 0.0, h1 = 0.0;
+        if (proc.hostLoopRange (h0, h1))
+        {
+            const float x0 = sampleToX (h0), x1 = sampleToX (h1);
+            g.setColour (theme::accent().withAlpha (0.6f));
+            g.fillRect (juce::Rectangle<float> (x0, top + 4.0f, juce::jmax (1.0f, x1 - x0), 3.0f));
+        }
+        const auto ph = proc.playheadView();
+        if (ph.index >= 0.0 && ph.index <= n)
+        {
+            const float px = sampleToX (ph.index);
+            juce::Path tri;
+            tri.addTriangle (px - 5.0f, (float) rulerR.getBottom() - 9.0f, px + 5.0f, (float) rulerR.getBottom() - 9.0f,
+                             px, (float) rulerR.getBottom() - 1.0f);
+            g.setColour (ph.running ? theme::play() : theme::play().withAlpha (0.5f));
+            g.fillPath (tri);
+        }
+    }
+
     int num = 1;
     for (int m : cueMarkers)
     {
@@ -703,10 +768,18 @@ void WaveView::paintOverview (juce::Graphics& g, const juce::AudioBuffer<float>&
     for (int m : cueMarkers) g.drawVerticalLine ((int) xOf (m), (float) overviewR.getY(), (float) overviewR.getBottom());
     g.setColour (theme::point());
     g.drawVerticalLine ((int) xOf (doc.getCursor()), (float) overviewR.getY(), (float) overviewR.getBottom());
-    if (proc.isHostPlaying())
+    if (proc.isLoopOn())
     {
-        g.setColour (theme::play());
-        g.drawVerticalLine ((int) xOf ((double) proc.getPlayheadSample()), (float) overviewR.getY(), (float) overviewR.getBottom());
+        const auto lr = proc.getLoopRange();
+        g.setColour (theme::play().withAlpha (0.18f));
+        g.fillRect (juce::Rectangle<float> (xOf (lr.getStart()), (float) overviewR.getY(),
+                                            juce::jmax (1.0f, xOf (lr.getEnd()) - xOf (lr.getStart())), 3.0f));
+    }
+    const auto ph = proc.playheadView();
+    if (ph.index >= 0.0 && ph.index <= n)
+    {
+        g.setColour (ph.running ? theme::play() : theme::play().withAlpha (0.5f));
+        g.drawVerticalLine ((int) xOf (ph.index), (float) overviewR.getY(), (float) overviewR.getBottom());
     }
 
     const auto box = overviewViewBox();
@@ -747,6 +820,46 @@ void WaveView::paintInfo (juce::Graphics& g)
     g.setColour (theme::dim());
     g.setFont (11.0f);
     g.drawText (viewSummary(), infoR.reduced (6, 0), juce::Justification::centredLeft, true);
+}
+
+void WaveView::paintTransportMarks (juce::Graphics& g, int n)
+{
+    const float top = (float) waveR.getY(), bottom = (float) waveR.getBottom();
+    if (proc.isLoopOn())
+    {
+        const auto lr = proc.getLoopRange();
+        const float x0 = sampleToX (lr.getStart()), x1 = sampleToX (lr.getEnd());
+        g.setColour (theme::play().withAlpha (0.05f));
+        g.fillRect (juce::Rectangle<float> (x0, top, juce::jmax (1.0f, x1 - x0), bottom - top));
+        g.setColour (theme::play().withAlpha (0.6f));
+        g.drawVerticalLine ((int) x0, top, bottom);
+        g.drawVerticalLine ((int) x1, top, bottom);
+    }
+    double h0 = 0.0, h1 = 0.0;
+    if (proc.hostLoopRange (h0, h1))
+    {
+        const float dashes[] = { 2.0f, 4.0f };
+        g.setColour (theme::accent().withAlpha (0.5f));
+        for (double s : { h0, h1 })
+        {
+            const float x = sampleToX (s);
+            g.drawDashedLine ({ x, top, x, bottom }, dashes, 2, 1.0f);
+        }
+    }
+    const auto ph = proc.playheadView();
+    if (ph.index < 0.0 || ph.index > n) return;
+    const float x = sampleToX (ph.index);
+    if (ph.running)
+    {
+        g.setColour (theme::play());
+        g.fillRect (juce::Rectangle<float> (x - 0.75f, top, 1.5f, bottom - top));
+    }
+    else
+    {
+        const float dashes[] = { 5.0f, 3.0f };
+        g.setColour (theme::play().withAlpha (0.55f));
+        g.drawDashedLine ({ x, top, x, bottom }, dashes, 2, 1.0f);
+    }
 }
 
 void WaveView::paint (juce::Graphics& g)
@@ -932,11 +1045,7 @@ void WaveView::paint (juce::Graphics& g)
         g.setColour (theme::point());
         g.drawVerticalLine ((int) sampleToX ((double) doc.getCursor()), (float) waveR.getY(), (float) waveR.getBottom());
 
-        if (proc.isHostPlaying())
-        {
-            g.setColour (theme::play());
-            g.drawVerticalLine ((int) sampleToX ((double) proc.getPlayheadSample()), (float) waveR.getY(), (float) waveR.getBottom());
-        }
+        paintTransportMarks (g, n);
 
         if (dragMode == DragMode::ZoomBox)
         {
@@ -953,7 +1062,13 @@ void WaveView::paint (juce::Graphics& g)
             g.setColour (theme::text());
             g.setFont (12.0f);
             const double fs = sampleRate();
-            juce::String t = "n=" + juce::String (hover) + "  t=" + nav::formatTime (hover / fs, 6)
+            juce::String t = "n=" + juce::String (hover) + "  t=" + nav::formatTime (hover / fs, 6);
+            if (ruler == RulerMode::Bars || ruler == RulerMode::Timeline)
+            {
+                const double ts = proc.timelineMap().secondsAt ((double) hover);
+                t << "  @" << nav::formatTime (ts, 3) << "  bar " << proc.tempoMap().formatBarBeat (ts);
+            }
+            t = t
                 + "  L=" + juce::String (doc.getSample (0, hover), 6)
                 + (chs > 1 ? "  R=" + juce::String (doc.getSample (1, hover), 6) : juce::String());
             if (hoverX >= wx0 && hoverX < wx1)
@@ -1441,6 +1556,13 @@ juce::String WaveView::shortcutHelp()
         "  C                      centre view on cursor\n"
         "  G / Cmd+G              go to (1:02.5, 2.5s, 120ms, 48000, +100)\n"
         "  F                      follow playhead: off / page / continuous\n"
+        "\nTRANSPORT (synchronised with the DAW)\n"
+        "  Space                  play / stop (stop returns to the play start)\n"
+        "  Shift+Space            play the selection\n"
+        "  Alt+Space              pause / resume\n"
+        "  Return                 back to the start of the clip / file\n"
+        "  L                      loop on/off (loops the selection, or the clip)\n"
+        "  With Link on, moving the cursor moves the DAW playhead\n"
         "\nTOOLS\n"
         "  Q zoom tool: click = zoom in, Alt-click = zoom out, drag = zoom to box\n"
         "  H hand tool.  Click / drag in the time ruler: cursor / selection\n";

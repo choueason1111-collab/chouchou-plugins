@@ -44,6 +44,7 @@ set(CHOUCHOU_COUPER_SOURCES
     Source/InspectorPanel.cpp
     Source/AraSupport.cpp
     Source/WaveNavigation.cpp
+    Source/TransportSync.cpp
     Source/WaveView.cpp)
 
 target_sources(chouchoucouper PRIVATE ${CHOUCHOU_COUPER_SOURCES})
@@ -78,7 +79,8 @@ if(CHOUCHOU_BUILD_TESTS)
         Source/PixelOps.cpp
         Source/PreviewSession.cpp
         Source/OperationSequencer.cpp
-        Source/WaveNavigation.cpp)
+        Source/WaveNavigation.cpp
+        Source/TransportSync.cpp)
     target_include_directories(CouperSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
     target_compile_definitions(CouperSelfTest PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)

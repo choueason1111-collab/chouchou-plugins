@@ -8,6 +8,7 @@
 #include "PreviewSession.h"
 #include "OperationSequencer.h"
 #include "WaveNavigation.h"
+#include "TransportSync.h"
 #include <iostream>
 
 using namespace choucp;
@@ -430,6 +431,77 @@ int main()
         expect (! nav::parsePosition ("1.2.3", 48000.0, n, 0, idx), "goto rejects two dots");
         expect (! nav::parsePosition ("1:2:3:4", 48000.0, n, 0, idx), "goto rejects 4 fields");
         expect (! nav::parsePosition ("", 48000.0, n, 0, idx), "goto rejects empty");
+    }
+
+    {
+        using namespace sync;
+        auto m = TempoMap::constant (120.0, 4, 4);
+        expectNear (m.quartersAt (1.0), 2.0, 1e-12, "tempo 120: 1 s = 2 quarters");
+        expectNear (m.secondsAt (8.0), 4.0, 1e-12, "tempo 120: 8 quarters = 4 s");
+        expectNear (m.bpmAt (10.0), 120.0, 1e-12, "tempo constant bpm");
+        auto bb = m.barBeatAt (0.0);
+        expect (bb.bar == 1 && bb.beat == 1 && bb.tick == 0, "bar 1.1.000 at 0");
+        bb = m.barBeatAt (5.5);
+        expect (bb.bar == 2 && bb.beat == 2 && bb.tick == 480, "bar 2.2.480 at quarter 5.5");
+        expect (m.formatBarBeat (2.0) == "2.1.000", "format bar at 2 s");
+        expectNear (m.quartersOfBar (3), 8.0, 1e-12, "bar 3 starts at quarter 8");
+
+        auto r = TempoMap::constant (90.0, 3, 4, 10.0, 15.0, 12.0, 4);
+        expectNear (r.quartersAt (12.0), 18.0, 1e-9, "tempo ref point extrapolates");
+        bb = r.barBeatAt (15.0);
+        expect (bb.bar == 5 && bb.beat == 1, "host bar count numbering (3/4)");
+        expectNear (r.quartersOfBar (4), 12.0, 1e-12, "host bar start quarter");
+
+        TempoMap v;
+        v.setTempo ({ { 0.0, 0.0 }, { 2.0, 4.0 }, { 4.0, 12.0 } });
+        expectNear (v.quartersAt (1.0), 2.0, 1e-12, "tempo map first segment");
+        expectNear (v.quartersAt (3.0), 8.0, 1e-12, "tempo map second segment");
+        expectNear (v.bpmAt (3.0), 240.0, 1e-9, "tempo map bpm second segment");
+        expectNear (v.secondsAt (10.0), 3.5, 1e-12, "tempo map inverse");
+        expectNear (v.quartersAt (5.0), 16.0, 1e-12, "tempo map extrapolates after last point");
+        v.setBars ({ { 0.0, 4, 4 }, { 8.0, 6, 8 } });
+        bb = v.barBeatAt (8.0);
+        expect (bb.bar == 3 && bb.beat == 1, "signature change starts bar 3");
+        bb = v.barBeatAt (11.5);
+        expect (bb.bar == 4 && bb.beat == 2, "6/8 bar 4 beat 2");
+        expectNear (v.quartersOfBar (4), 11.0, 1e-12, "6/8 bar length 3 quarters");
+        expect (v.signatureText (v.secondsAt (9.0)) == "6/8", "signature text");
+
+        std::vector<double> major, minor;
+        std::vector<juce::String> labels;
+        m.ticks (0.0, 8.0, 1.5, major, minor, labels);
+        expect (! major.empty() && labels.front() == "1" && std::abs (major[1] - major[0] - 2.0) < 1e-9, "bar ticks every bar");
+        expect (minor.size() >= major.size() * 3, "beat minor ticks");
+        major.clear(); minor.clear(); labels.clear();
+        m.ticks (0.0, 1.0, 0.4, major, minor, labels);
+        expect (labels.size() >= 2 && labels[1] == "1.2", "beat labels");
+
+        TimelineMap tl;
+        tl.playStart = 10.0; tl.docStart = 4800.0; tl.docRate = 48000.0; tl.playEnd = 12.0;
+        expectNear (tl.docIndexAt (10.5), 28800.0, 1e-9, "timeline to doc index");
+        expectNear (tl.secondsAt (28800.0), 10.5, 1e-12, "doc index to timeline");
+        expect (tl.contains (11.9) && ! tl.contains (12.0) && ! tl.contains (9.9), "timeline region contains");
+
+        juce::AudioBuffer<float> src (1, 8), dst (2, 6);
+        for (int i = 0; i < 8; ++i) src.setSample (0, i, (float) i);
+        dst.clear();
+        double pos = 2.0;
+        expect (renderInto (src, dst, 0, 4, pos, 1.0, {}), "render continues");
+        expectNear (dst.getSample (1, 3), 5.0, 1e-6, "render mono to stereo");
+        expectNear (pos, 6.0, 1e-12, "render advances");
+        dst.clear(); pos = 0.0;
+        renderInto (src, dst, 0, 3, pos, 0.5, {});
+        expectNear (dst.getSample (0, 1), 0.5, 1e-6, "render interpolates half step");
+        dst.clear(); pos = 5.0;
+        PlayRange loop; loop.loopStart = 4.0; loop.loopEnd = 7.0;
+        renderInto (src, dst, 0, 6, pos, 1.0, loop);
+        expect (dst.getSample (0, 0) == 5.0f && dst.getSample (0, 2) == 4.0f && dst.getSample (0, 5) == 4.0f, "render loops");
+        dst.clear(); pos = 5.0;
+        PlayRange stop; stop.stopAt = 7.0;
+        expect (! renderInto (src, dst, 0, 6, pos, 1.0, stop) && dst.getSample (0, 2) == 0.0f, "render stops at stop index");
+        dst.clear(); pos = -2.0;
+        renderInto (src, dst, 0, 4, pos, 1.0, {});
+        expect (dst.getSample (0, 1) == 0.0f && dst.getSample (0, 3) == 1.0f, "render silent before start");
     }
 
     std::cout << (gFails == 0 ? "ALL PASS" : "FAILED") << "  " << (gChecks - gFails) << "/" << gChecks << "\n";
