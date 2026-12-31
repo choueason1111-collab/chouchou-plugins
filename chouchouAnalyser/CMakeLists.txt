@@ -62,6 +62,15 @@ if(CHOUCHOU_BUILD_TESTS)
         juce::juce_audio_utils juce::juce_dsp
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 
+    juce_add_console_app(SpectrumAccuracyTest PRODUCT_NAME "SpectrumAccuracyTest")
+    juce_generate_juce_header(SpectrumAccuracyTest)
+    target_sources(SpectrumAccuracyTest PRIVATE Tools/SpectrumAccuracyTest/main.cpp ${CHOUCHOU_ANALYSER_SOURCES})
+    target_include_directories(SpectrumAccuracyTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(SpectrumAccuracyTest PRIVATE ${CHOUCHOU_ANALYSER_TEST_DEFS})
+    target_link_libraries(SpectrumAccuracyTest PRIVATE
+        juce::juce_audio_utils juce::juce_dsp
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+
     juce_add_console_app(AnalyserEditorSnapshot PRODUCT_NAME "AnalyserEditorSnapshot")
     juce_generate_juce_header(AnalyserEditorSnapshot)
     target_sources(AnalyserEditorSnapshot PRIVATE Tools/EditorSnapshot/main.cpp ${CHOUCHOU_ANALYSER_SOURCES})

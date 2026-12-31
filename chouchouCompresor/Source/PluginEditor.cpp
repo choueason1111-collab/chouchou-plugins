@@ -199,17 +199,25 @@ NewProjectAudioProcessorEditor::NewProjectAudioProcessorEditor (NewProjectAudioP
     autoGainButton.setTooltip ("Matches wet level to the latency-aligned dry signal");
     addAndMakeVisible (autoGainButton);
 
+    bandsButton.setColour (juce::ToggleButton::textColourId, kAccent);
+    bandsButton.setColour (juce::ToggleButton::tickColourId, kAccent);
+    bandsButton.setColour (juce::ToggleButton::tickDisabledColourId, kMuted);
+    bandsButton.setTooltip ("Group FFT energy into auditory bands. Off keeps the bin-by-bin mode.");
+    addAndMakeVisible (bandsButton);
+
     setupKnob (lowSlider,         lowLabel,         "Threshold", kLow);
     setupKnob (upSlider,          upLabel,          "Ratio",  kLow);
     setupKnob (boostAtkSlider,    boostAtkLabel,    "Attack", kLow);
     setupKnob (boostRelSlider,    boostRelLabel,    "Release",    kLow);
     setupKnob (boostSpeedSlider,  boostSpeedLabel,  "Speed",  kLow);
+    setupKnob (expKneeSlider,     expKneeLabel,     "Knee",   kLow);
 
     setupKnob (highSlider,        highLabel,        "Threshold",  kHigh);
     setupKnob (downSlider,        downLabel,        "Ratio",   kHigh);
     setupKnob (grAtkSlider,       grAtkLabel,       "Attack",  kHigh);
     setupKnob (grRelSlider,       grRelLabel,       "Release",     kHigh);
     setupKnob (compSpeedSlider,   compSpeedLabel,   "Speed",   kHigh);
+    setupKnob (compKneeSlider,    compKneeLabel,    "Knee",   kHigh);
 
     setupKnob (mixSlider,         mixLabel,         "Mix",          kAccent);
     setupKnob (makeupSlider,      makeupLabel,      "Output",       kAccent);
@@ -223,6 +231,10 @@ NewProjectAudioProcessorEditor::NewProjectAudioProcessorEditor (NewProjectAudioP
     grRelSlider.setTextValueSuffix (" ms");
     compSpeedSlider.setTextValueSuffix (" %");
     makeupSlider.setTextValueSuffix (" dB");
+    expKneeSlider.setTextValueSuffix (" dB");
+    compKneeSlider.setTextValueSuffix (" dB");
+    expKneeSlider.setTooltip ("Soft knee around the expander threshold. 0 dB is a hard knee.");
+    compKneeSlider.setTooltip ("Soft knee around the compressor threshold. 0 dB is a hard knee.");
 
     mixSlider.textFromValueFunction = [] (double v)
     {
@@ -273,9 +285,12 @@ NewProjectAudioProcessorEditor::NewProjectAudioProcessorEditor (NewProjectAudioP
     compSpeedAttachment  = std::make_unique<SliderAttachment> (apvts, "compspeed",  compSpeedSlider);
     mixAttachment        = std::make_unique<SliderAttachment> (apvts, "mix",        mixSlider);
     makeupAttachment     = std::make_unique<SliderAttachment> (apvts, "makeup",     makeupSlider);
+    expKneeAttachment    = std::make_unique<SliderAttachment> (apvts, "expknee",    expKneeSlider);
+    compKneeAttachment   = std::make_unique<SliderAttachment> (apvts, "compknee",   compKneeSlider);
     boostScAttachment    = std::make_unique<ButtonAttachment> (apvts, "boostsc",    boostScButton);
     compScAttachment     = std::make_unique<ButtonAttachment> (apvts, "compsc",     compScButton);
     autoGainAttachment   = std::make_unique<ButtonAttachment> (apvts, "autoGain",   autoGainButton);
+    bandsAttachment      = std::make_unique<ButtonAttachment> (apvts, "bands",      bandsButton);
     boostScButton.toFront (false);
     compScButton.toFront (false);
 
@@ -1028,12 +1043,13 @@ void NewProjectAudioProcessorEditor::resized()
         auto head = row.removeFromTop (18);
         rowBoostLabel.setBounds (head.removeFromLeft (160));
         boostScButton.setBounds (head.removeFromRight (100).reduced (0, 1));
-        const int w = row.getWidth() / 5;
+        const int w = row.getWidth() / 6;
         place (row.removeFromLeft (w), lowLabel, lowSlider);
         place (row.removeFromLeft (w), upLabel, upSlider);
         place (row.removeFromLeft (w), boostAtkLabel, boostAtkSlider);
         place (row.removeFromLeft (w), boostRelLabel, boostRelSlider);
-        place (row, boostSpeedLabel, boostSpeedSlider);
+        place (row.removeFromLeft (w), boostSpeedLabel, boostSpeedSlider);
+        place (row, expKneeLabel, expKneeSlider);
     }
 
     // Row 2: compression
@@ -1042,12 +1058,13 @@ void NewProjectAudioProcessorEditor::resized()
         auto head = row.removeFromTop (18);
         rowGrLabel.setBounds (head.removeFromLeft (160));
         compScButton.setBounds (head.removeFromRight (100).reduced (0, 1));
-        const int w = row.getWidth() / 5;
+        const int w = row.getWidth() / 6;
         place (row.removeFromLeft (w), highLabel, highSlider);
         place (row.removeFromLeft (w), downLabel, downSlider);
         place (row.removeFromLeft (w), grAtkLabel, grAtkSlider);
         place (row.removeFromLeft (w), grRelLabel, grRelSlider);
-        place (row, compSpeedLabel, compSpeedSlider);
+        place (row.removeFromLeft (w), compSpeedLabel, compSpeedSlider);
+        place (row, compKneeLabel, compKneeSlider);
     }
 
     // Row 3: mix. Same knob width as the rows above.
@@ -1056,6 +1073,7 @@ void NewProjectAudioProcessorEditor::resized()
         auto head = row.removeFromTop (18);
         rowMixLabel.setBounds (head.removeFromLeft (160));
         autoGainButton.setBounds (head.removeFromRight (100).reduced (0, 1));
+        bandsButton.setBounds (head.removeFromRight (150).reduced (0, 1));
         const int w = row.getWidth() / 5;
         place (row.removeFromLeft (w), mixLabel, mixSlider);
         place (row.removeFromLeft (w), makeupLabel, makeupSlider);

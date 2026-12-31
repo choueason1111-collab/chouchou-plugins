@@ -13,6 +13,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "SpectralRegions.h"
 #include <atomic>
 #include <array>
 #include <cstdint>
@@ -151,8 +152,14 @@ private:
         std::vector<float> window;
         std::vector<float> boostGain;      // Stage 1 smoothed gain (>= 1)
         std::vector<float> grGain;         // Stage 2 smoothed gain (<= 1)
+        std::vector<float> boostEnv;       // Stage 1 detector envelope, linear magnitude
+        std::vector<float> grEnv;          // Stage 2 detector envelope, linear magnitude
         std::vector<int>   boostDelayHops; // Attack wait before Boost engages (-1 = idle)
         std::vector<int>   grDelayHops;    // Attack wait before Comp engages (-1 = idle)
+        std::vector<float> bandBoost, bandGr, bandBoostEnv, bandGrEnv;
+        std::vector<int>   bandBoostDelay, bandGrDelay;
+        std::vector<float> binMag, detectMag, scDetectMag;
+        chouchou_spectral::Regions regions, scRegions;
         std::vector<float> dryDelay;       // Stage 3 latency-aligned dry
         std::vector<float> scInputFifo;    // Sidechain samples, same writePos as inputFifo
         std::vector<float> scFftData;
@@ -177,6 +184,13 @@ private:
         float compRelCoeff = 1.0f;
 
         float makeupLin = 1.0f;
+        float boostKneeDb = 0.0f;
+        float compKneeDb = 0.0f;
+        float boostDetAtk = 1.0f;
+        float boostDetRel = 1.0f;
+        float compDetAtk = 1.0f;
+        float compDetRel = 1.0f;
+        bool  auditory = false;
 
         bool useBoostSc = false;  // Already false when no sidechain is connected
         bool useCompSc = false;
@@ -205,8 +219,10 @@ private:
     static float speedToEngageCoeff (float speed0to100, float hopSeconds) noexcept;
     static int attackMsToDelayHops (float attackMs, float hopSeconds) noexcept;
     static int fftSizeChoiceToOrder (int choiceIndex) noexcept;
-    static float boostTargetGain (float magLin, float lowLin, float upRatio) noexcept;
-    static float grTargetGain (float magLin, float highLin, float downRatio) noexcept;
+    static float boostTargetGain (float magLin, float lowLin, float upRatio, float kneeDb) noexcept;
+    static float grTargetGain (float magLin, float highLin, float downRatio, float kneeDb) noexcept;
+    static float followEnvelope (float env, float mag, float atkCoeff, float relCoeff) noexcept;
+    void rebuildErbBands();
 
     void publishMeters (float grDb, float boostDb) noexcept;
 
@@ -218,6 +234,10 @@ private:
     juce::AudioParameterFloat* latencyParam = nullptr;
     std::unique_ptr<juce::dsp::FFT> fft;
     std::vector<ChannelState> channels;
+
+    struct ErbBand { int firstBin = 0; int lastBin = 0; float centreHz = 0.0f; };
+    std::vector<ErbBand> erbBands;
+    std::vector<int> binBand;
 
     int fftOrder = kDefaultFftOrder;
     int fftSize  = 1 << kDefaultFftOrder;
@@ -233,6 +253,8 @@ private:
     std::atomic<uint32_t> processCounter { 0 };
 
     float agCoeff = 0.01f;
+    float agGainCoeff = 0.01f;
+    float agGain = 1.0f;
     float inPower = 1.0e-8f;
     float wetPower = 1.0e-8f;
     std::array<std::atomic<float>, kTessituras> tessMeter;

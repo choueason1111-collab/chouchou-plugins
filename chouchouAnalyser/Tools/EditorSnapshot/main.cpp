@@ -364,6 +364,31 @@ int main (int argc, char** argv)
         proc.setUi ("wv_span", 2.0);
     }
 
+    // HF display: a separate lane, fitted to the visible high-frequency peak, without changing the stored samples
+    {
+        auto& wave = editor->wave();
+        const int64_t pos = proc.core().writePosition();
+        std::vector<float> before, after;
+        std::vector<uint8_t> vb, va;
+        proc.core().copyWave (gA, chL, pos - 2048, 2048, before, vb);
+        proc.setUi ("wv_hf", true);
+        proc.setUi ("wv_hfc", 2);
+        proc.setUi ("wv_follow", true);
+        proc.setUi ("wv_span", 0.02);
+        wave.syncControls();
+        wave.fitHf();
+        wave.refreshViewport();
+        const auto img = snapshotOf (wave, 1000, 560);
+        savePng (img, outDir.getChildFile ("wave_hf_detail.png"));
+        proc.core().copyWave (gA, chL, pos - 2048, 2048, after, va);
+        expect (img.isValid() && img.getWidth() == 1000, "HF waveform view renders");
+        expect (before == after && vb == va, "HF waveform view leaves the stored samples unchanged");
+        expect (proc.uiFloat ("wv_hfz", 1.0f) >= 0.25f, "HF fit stores a display gain");
+        proc.setUi ("wv_hf", false);
+        proc.setUi ("wv_span", 2.0);
+        wave.syncControls();
+    }
+
     // smooth zoom: the view glides (no jumps), the time under the cursor stays put, and detail <-> envelope is cross-faded
     {
         auto& wave = editor->wave();
@@ -505,7 +530,7 @@ int main (int argc, char** argv)
         click (*findText (wave, "V1"));
         expect (wave.targetVerticalGain() == 1.0, "'V1' resets it");
         wave.zoomVertical (1.0e6);
-        expect (wave.targetVerticalGain() == 1000.0, "vertical zoom is limited to x1000");
+        expect (wave.targetVerticalGain() == 1.0e6, "vertical zoom is limited to x1000000");
         wave.zoomVertical (1.0e-9);
         expect (wave.targetVerticalGain() == 0.25, "and to x0.25 (shows what exceeds full scale)");
         wave.resetVertical();
@@ -1082,17 +1107,79 @@ int main (int argc, char** argv)
         wv.mouseDoubleClick (mouseAt (wv, p0, p0, false));
         expect (! wv.getSelection (a, b), "double-click in the ruler clears In / Out");
 
-        // spectrum: wheel zooms the frequency axis, shift+wheel the range
+        // spectrum: wheel zooms amplitude, shift+wheel zooms frequency around the cursor
         auto& sp = editor->spectrumPanel (0);
         sp.setMode (SpectrumPanel::Spectrum);
         proc.setUi ("sp1_fmin", 20.0); proc.setUi ("sp1_fmax", 20000.0);
+        proc.setUi ("sp1_dbfixed", false);
         const auto pa = sp.plotArea();
         const juce::Point<float> c ((float) pa.getCentreX(), (float) pa.getCentreY());
         wheel.deltaY = 0.3f;
         sp.mouseWheelMove (mouseAt (sp, c, c, false), wheel);
-        expect (proc.uiFloat ("sp1_fmax", 0.0f) < 19000.0f && proc.uiFloat ("sp1_fmin", 0.0f) > 21.0f, "mouse wheel zooms the frequency axis");
+        expect (proc.uiBool ("sp1_dbfixed", false) && sp.dbHi() - sp.dbLo() < 100.0f, "mouse wheel zooms the amplitude axis");
+        const float dbSpan = sp.dbHi() - sp.dbLo();
+        sp.mouseWheelMove (mouseAt (sp, c, c, false, juce::ModifierKeys (juce::ModifierKeys::shiftModifier)), wheel);
+        expect (proc.uiFloat ("sp1_fmax", 0.0f) < 19000.0f && proc.uiFloat ("sp1_fmin", 0.0f) > 21.0f, "shift + wheel zooms the frequency axis");
+        expect (std::abs ((sp.dbHi() - sp.dbLo()) - dbSpan) < 0.2f, "shift + wheel leaves the amplitude span unchanged");
+        const float beforePan = proc.uiFloat ("sp1_fmin", 0.0f);
+        sp.mouseDown (mouseAt (sp, c, c, false, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier)));
+        sp.mouseDrag (mouseAt (sp, c + juce::Point<float> (40.0f, 0.0f), c, true, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier)));
+        sp.mouseUp (mouseAt (sp, c + juce::Point<float> (40.0f, 0.0f), c, true, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier)));
+        expect (proc.uiFloat ("sp1_fmin", 0.0f) < beforePan, "right-drag pans toward lower frequencies");
+        sp.undoNav();
+        expect (std::abs (proc.uiFloat ("sp1_fmin", 0.0f) - beforePan) < 1.0f, "undo restores the previous frequency view");
         sp.mouseDoubleClick (mouseAt (sp, c, c, false));
-        expect (proc.uiFloat ("sp1_fmin", 0.0f) == 20.0f, "double-click resets the frequency axis");
+        expect (proc.uiFloat ("sp1_fmin", 0.0f) == 20.0f && ! proc.uiBool ("sp1_dbfixed", true), "double-click resets the frequency and amplitude axes");
+        proc.setUi ("sp1_log", false);
+        expect (! sp.logScale(), "the frequency axis can switch to a linear scale");
+        proc.setUi ("sp1_log", true);
+
+        const int fftBefore = proc.uiInt ("fftOrder", 12);
+        const auto snapBefore = proc.core().getSnapshot();
+        const double binBefore = snapBefore != nullptr && snapBefore->spectrum != nullptr ? snapBefore->spectrum->binHz : 0.0;
+        sp.zoomFrequency (0.5, (float) sp.plotArea().getCentreX());
+        proc.core().publishNow();
+        const auto snapAfter = proc.core().getSnapshot();
+        expect (proc.uiInt ("fftOrder", 12) == fftBefore && snapAfter != nullptr && snapAfter->spectrum != nullptr
+                    && std::abs (snapAfter->spectrum->binHz - binBefore) < 1.0e-9,
+                "frequency zoom changes the view and leaves the FFT analysis unchanged");
+        sp.resetZoom();
+        snapshotOf (sp, 1000, 520);
+        expect (findText (sp, "Log") != nullptr && findText (sp, "Auto") != nullptr && findText (sp, "Fit") != nullptr
+                    && findText (sp, "Undo") != nullptr && findText (sp, "Mark") != nullptr && findText (sp, "Zoom sel") != nullptr,
+                "analysis and zoom controls are present on the spectrum panel");
+        const float span0 = sp.dbHi() - sp.dbLo();
+        click (*findText (sp, "T+"));
+        expect (proc.uiBool ("sp1_dbfixed", false) && sp.dbHi() - sp.dbLo() < span0 - 1.0f, "'T+' zooms the amplitude axis in");
+        click (*findText (sp, "Fit"));
+        expect (proc.uiFloat ("sp1_fmin", 0.0f) == 20.0f && proc.uiFloat ("sp1_fmax", 0.0f) > 19000.0f && ! proc.uiBool ("sp1_dbfixed", true),
+                "'Fit' restores the full frequency and amplitude view");
+        click (*findText (sp, "Lock H"));
+        const float lockedMin = proc.uiFloat ("sp1_fmin", 0.0f);
+        sp.zoomFrequency (0.5, (float) sp.plotArea().getCentreX());
+        expect (std::abs (proc.uiFloat ("sp1_fmin", 0.0f) - lockedMin) < 0.01f, "Lock H keeps the frequency axis");
+        click (*findText (sp, "Lock H"));
+        const auto pa2 = sp.plotArea();
+        const juce::Point<float> s0 ((float) pa2.getX() + 80.0f, (float) pa2.getCentreY());
+        const juce::Point<float> s1 ((float) pa2.getX() + 220.0f, (float) pa2.getCentreY());
+        sp.mouseDown (mouseAt (sp, s0, s0, false));
+        sp.mouseDrag (mouseAt (sp, s1, s0, true));
+        sp.mouseUp (mouseAt (sp, s1, s0, true));
+        expect (sp.hasSelection() && sp.selectionHi() > sp.selectionLo(), "dragging on the spectrum selects a frequency range");
+        click (*findText (sp, "Zoom sel"));
+        expect (proc.uiFloat ("sp1_fmax", 0.0f) - proc.uiFloat ("sp1_fmin", 0.0f) < 15000.0f, "'Zoom sel' narrows the view to the selection");
+        sp.resetZoom();
+        const auto analysis = sp.analysisText();
+        expect (analysis.contains ("peak") && analysis.contains ("Hz") && analysis.contains ("log"),
+                "the spectrum readout shows the peak and the current view: " + analysis);
+        const auto peakSnap = proc.core().getSnapshot();
+        if (peakSnap != nullptr && peakSnap->spectrum != nullptr && ! peakSnap->spectrum->peaksB.empty())
+        {
+            const auto& pk = peakSnap->spectrum->peaksB.front();
+            expect (pk.freq > 20.0f && pk.freq < 20000.0f && pk.db > -80.0f, "the reported peak is a real spectrum peak");
+            expect (analysis.contains (hzString (pk.freq)), "the readout shows the strongest peak frequency");
+        }
+        savePng (snapshotOf (sp, 1000, 520), outDir.getChildFile ("spectrum_analysis_zoom.png"));
 
         // spectrogram: drag a region
         editor->setLayout (2);

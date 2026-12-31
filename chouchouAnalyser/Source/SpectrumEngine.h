@@ -164,6 +164,10 @@ public:
     double windowSum() const { return sumW; }
     double windowSumSq() const { return sumW2; }
     int fftLength() const { return N; }
+    // Harris 1978: coherent gain = (sum w) / N, ENBW in bins = N * sum(w^2) / (sum w)^2.
+    double coherentGain() const { return N > 0 ? sumW / (double) N : 0.0; }
+    double enbwBins() const { return sumW > 0.0 ? (double) N * sumW2 / (sumW * sumW) : 0.0; }
+    double enbwHz() const { return sumW > 0.0 ? fs * sumW2 / (sumW * sumW) : 0.0; }
 
 private:
     using C = std::complex<float>;
@@ -411,7 +415,7 @@ private:
                 const float d = std::abs (den) < 1.0e-9f ? 0.0f : 0.5f * (a - c) / den;
                 SpecPeak p;
                 p.freq = (float) ((k + d) * binHz);
-                p.db = b - 0.25f * (a - c) * d;
+                p.db = b;                              // raw bin level; gain correction is applied to the kept peaks only
                 all.push_back (p);
             }
         }
@@ -421,10 +425,34 @@ private:
         {
             bool near = false;
             for (const auto& q : out) if (std::abs (p.freq - q.freq) < 3.0f * (float) binHz) near = true;
-            if (! near) out.push_back (p);
+            if (! near)
+            {
+                SpecPeak q = p;
+                // Amplitude estimator: undo the window gain at the estimated offset.
+                // The stored bin spectrum itself is left unchanged.
+                const int k = juce::jlimit (1, nb - 2, (int) std::lround ((double) p.freq / binHz));
+                const double gain = windowGainHz ((double) p.freq - (double) k * binHz);
+                q.db = p.db - (float) (20.0 * std::log10 (std::max (1.0e-12, gain)));
+                out.push_back (q);
+            }
             if (out.size() >= 8) break;
         }
         return out;
+    }
+
+    // |W(df)| / sum(w): response of the analysis window, relative to its coherent gain.
+    double windowGainHz (double dfHz) const
+    {
+        if (std::abs (dfHz) < 1.0e-9 || win.empty() || sumW <= 0.0) return 1.0;
+        double re = 0.0, im = 0.0;
+        const double step = juce::MathConstants<double>::twoPi * dfHz / fs;
+        for (int i = 0; i < N; ++i)
+        {
+            const double a = step * (double) i;
+            re += (double) win[(size_t) i] * std::cos (a);
+            im -= (double) win[(size_t) i] * std::sin (a);
+        }
+        return std::sqrt (re * re + im * im) / sumW;
     }
 
     // level (dB) of the strongest peak near f, or kFloorDb when there is none
@@ -439,8 +467,10 @@ private:
         const float a = db[(size_t) bk - 1], c = db[(size_t) bk + 1];
         const float den = a - 2.0f * best + c;
         const float d = std::abs (den) < 1.0e-9f ? 0.0f : 0.5f * (a - c) / den;
-        if (freqOut != nullptr) *freqOut = (float) ((bk + d) * binHz);
-        return best - 0.25f * (a - c) * d;
+        const float freq = (float) ((bk + d) * binHz);
+        if (freqOut != nullptr) *freqOut = freq;
+        const double gain = windowGainHz ((double) freq - (double) bk * binHz);
+        return best - (float) (20.0 * std::log10 (std::max (1.0e-12, gain)));
     }
 
     HarmonicInfo harmonics (const std::vector<float>& db) const

@@ -1,4 +1,6 @@
 #include "Views.h"
+#include "WaveDetail.h"
+#include <cstdio>
 
 namespace chouan
 {
@@ -21,14 +23,24 @@ WavePanel::WavePanel (Proc& p)
       showTrans (p, "wv_tr", "Transients", false),
       showSil (p, "wv_sil", "Silence", false),
       showZcr (p, "wv_zcr", "ZCR", false),
+      showHf (p, "wv_hf", "HF", false, [this]
+      {
+          if (proc.uiBool ("wv_hf", false)) fitHf();
+      }),
       chan (p, "wv_chan", { "L", "R", "M", "S", "L / R" }, 0, 4),
-      fader (p, "wv_fader", { "Post-fader", "Pre-fader" }, 0, 0)
+      fader (p, "wv_fader", { "Post-fader", "Pre-fader" }, 0, 0),
+      hfCut (p, "wv_hfc", { "HF > 1 kHz", "HF > 2 kHz", "HF > 4 kHz", "HF > 8 kHz" }, 0, 2, [this]
+      {
+          if (proc.uiBool ("wv_hf", false)) fitHf();
+      })
 {
     for (auto* c : std::initializer_list<juce::Component*> { &follow, &dbScale, &stack, &showA, &showB, &showRaw, &showAl, &showClip,
-                                                             &showTrans, &showSil, &showZcr, &chan, &fader, &zoomIn, &zoomOut, &vIn, &vOut, &vReset, &fit, &clearSel, &loopSel })
+                                                             &showTrans, &showSil, &showZcr, &showHf, &chan, &fader, &hfCut,
+                                                             &zoomIn, &zoomOut, &vIn, &vOut, &vReset, &fit, &clearSel, &loopSel,
+                                                             &hfFit, &hfIn, &hfOut })
         addAndMakeVisible (*c);
 
-    for (auto* b : { &zoomIn, &zoomOut, &vIn, &vOut, &vReset, &fit, &clearSel, &loopSel })
+    for (auto* b : { &zoomIn, &zoomOut, &vIn, &vOut, &vReset, &fit, &clearSel, &loopSel, &hfFit, &hfIn, &hfOut })
     {
         b->setColour (juce::TextButton::buttonColourId, theme::panel2);
         b->setColour (juce::TextButton::textColourOffId, theme::text);
@@ -48,6 +60,14 @@ WavePanel::WavePanel (Proc& p)
     vOut.setTooltip ("Vertical zoom out");
     vReset.setTooltip ("Vertical zoom back to full scale (also: double-click the amplitude axis)");
     follow.setTooltip ("Follow the playhead. Leave this off to keep the waveform where you placed it.");
+    showHf.setTooltip ("Adds a display-only high-frequency lane under the waveform.\nThe stored samples stay unchanged. The lane uses a zero-phase high-pass so a peak stays at its measured time.");
+    hfCut.setTooltip ("Cutoff of the display high-pass. This filter is not applied to the measurement.");
+    hfFit.setTooltip ("Scale the HF lane so the visible high-frequency peak fills the lane. The axis still shows the true filtered level.");
+    hfIn.setTooltip ("Magnify the HF lane");
+    hfOut.setTooltip ("Reduce the HF lane magnification");
+    hfFit.onClick = [this] { fitHf(); };
+    hfIn.onClick = [this] { proc.setUi ("wv_hfz", juce::jlimit (0.25, 1.0e6, hfGain() * 2.0)); };
+    hfOut.onClick = [this] { proc.setUi ("wv_hfz", juce::jlimit (0.25, 1.0e6, hfGain() * 0.5)); };
     fit.onClick = [this] { fitAll(); };
     clearSel.onClick = [this] { clearSelection(); };
     loopSel.onClick = [this]
@@ -55,6 +75,10 @@ WavePanel::WavePanel (Proc& p)
         const auto s = proc.core().getSnapshot();
         if (s != nullptr && s->loopValid && s->loopEnd > s->loopStart) setSelection (s->loopStart, s->loopEnd);
     };
+    hfCut.setVisible (false);
+    hfFit.setVisible (false);
+    hfIn.setVisible (false);
+    hfOut.setVisible (false);
     setOpaque (true);
     startTimerHz (30);
 }
@@ -63,16 +87,25 @@ WavePanel::~WavePanel() = default;
 
 void WavePanel::syncControls()
 {
-    for (auto* t : { &follow, &dbScale, &stack, &showA, &showB, &showRaw, &showAl, &showClip, &showTrans, &showSil, &showZcr }) t->sync();
+    for (auto* t : { &follow, &dbScale, &stack, &showA, &showB, &showRaw, &showAl, &showClip, &showTrans, &showSil, &showZcr, &showHf }) t->sync();
     chan.sync();
     fader.sync();
+    hfCut.sync();
+    const bool hf = proc.uiBool ("wv_hf", false);
+    const bool layoutChanged = hfCut.isVisible() != hf;
+    hfCut.setVisible (hf);
+    hfFit.setVisible (hf);
+    hfIn.setVisible (hf);
+    hfOut.setVisible (hf);
+    if (layoutChanged) resized();
 }
 
 int64_t WavePanel::playhead() const { return wasFrozen ? frozenPos : proc.core().writePosition(); }
 
 bool WavePanel::followOn() const { return proc.uiBool ("wv_follow", false); }
 
-static constexpr int kRuler = 20, kAxis = 44;
+static constexpr int kRuler = 20, kAxis = 62;
+static constexpr double kVertMin = 0.25, kVertMax = 1.0e6;
 
 void WavePanel::resized()
 {
@@ -88,7 +121,11 @@ void WavePanel::resized()
     };
     place (zoomOut, 28); place (zoomIn, 28); place (vOut, 30); place (vIn, 30); place (vReset, 30); place (fit, 36); place (follow, 56); place (chan, 64); place (fader, 96);
     place (dbScale, 34); place (stack, 62); place (showA, 30); place (showB, 30); place (showRaw, 78); place (showAl, 96);
-    place (showClip, 44); place (showTrans, 76); place (showSil, 58); place (showZcr, 44);
+    place (showClip, 44); place (showTrans, 76); place (showSil, 58); place (showZcr, 44); place (showHf, 36);
+    if (proc.uiBool ("wv_hf", false))
+    {
+        place (hfCut, 96); place (hfFit, 52); place (hfOut, 36); place (hfIn, 36);
+    }
     place (clearSel, 90); place (loopSel, 96);
     toolbarH = y + h + 4;
 }
@@ -129,8 +166,9 @@ void WavePanel::computeTarget()
     wasFrozen = frozen;
 
     const double fs = core.sampleRate();
+    const double minSpanSec = fs > 0.0 ? (double) WaveViewport::kMinSpan / fs : 0.0005;
     const int64_t span = juce::jlimit<int64_t> (WaveViewport::kMinSpan, WaveViewport::kMaxSpan,
-                                                (int64_t) std::llround (juce::jlimit (0.0005, 600.0, (double) proc.uiFloat ("wv_span", 8.0f)) * fs));
+                                                (int64_t) std::llround (juce::jlimit (minSpanSec, 600.0, (double) proc.uiFloat ("wv_span", 8.0f)) * fs));
     const int64_t wp = playhead();
     const bool follows = followOn();
     int64_t end = wp;
@@ -229,11 +267,13 @@ void WavePanel::advanceView (double dt)
     vp.setWidth (tvp.width);
 }
 
-double WavePanel::targetVerticalGain() const { return juce::jlimit (0.25, 1000.0, (double) proc.uiFloat ("wv_vz", 1.0f)); }
+double WavePanel::targetVerticalGain() const { return juce::jlimit (kVertMin, kVertMax, (double) proc.uiFloat ("wv_vz", 1.0f)); }
+
+double WavePanel::hfGain() const { return juce::jlimit (kVertMin, kVertMax, (double) proc.uiFloat ("wv_hfz", 1.0f)); }
 
 void WavePanel::zoomVertical (double factor)
 {
-    proc.setUi ("wv_vz", juce::jlimit (0.25, 1000.0, targetVerticalGain() * factor));
+    proc.setUi ("wv_vz", juce::jlimit (kVertMin, kVertMax, targetVerticalGain() * factor));
 }
 
 void WavePanel::resetVertical() { proc.setUi ("wv_vz", 1.0); }
@@ -301,10 +341,67 @@ void WavePanel::fitAll()
         proc.setUi ("wv_end", (juce::int64) wp);     // Fit never turns Follow on
 }
 
+static juce::String amplitudeText (double v, int dec)
+{
+    if (v != 0.0 && std::abs (v) < 1.0e-3)
+    {
+        char buf[32];
+        std::snprintf (buf, sizeof (buf), "%.3g", v);
+        return juce::String (buf);
+    }
+    auto txt = juce::String (v, dec).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
+    return txt.isEmpty() ? juce::String ("0") : txt;
+}
+
+void WavePanel::fitHf()
+{
+    refreshViewport();
+    auto& core = proc.core();
+    const double fs = core.sampleRate();
+    const double fc = WaveDetail::cutoffHz (proc.uiInt ("wv_hfc", 2));
+    const int64_t t0 = vp.t0, t1 = std::max (vp.t1, vp.t0 + 1);
+    const int64_t nVis = t1 - t0;
+    if (fs <= 0.0 || nVis <= 0 || nVis > WaveDetail::kMaxSamples) return;
+
+    const int margin = WaveDetail::marginSamples (fs, fc);
+    const int64_t c0 = t0 - margin;
+    const int n = (int) (nVis + 2 * margin);
+    const int qOff = preFader() ? kPreOffset : 0;
+    const int mode = proc.uiInt ("wv_chan", 4);
+    std::vector<int> chans;
+    if (mode == 4) chans = { chL, chR }; else chans = { juce::jlimit (0, 3, mode) };
+    const bool sA = proc.uiBool ("wv_a", true), sB = proc.uiBool ("wv_b", true);
+    const bool sRaw = proc.uiBool ("wv_raw", true), sAl = proc.uiBool ("wv_al", false);
+
+    double peak = 0.0;
+    std::vector<float> samples;
+    std::vector<uint8_t> valid;
+    const auto consider = [&] (int group, int ch)
+    {
+        core.copyWave (group + qOff, ch, c0, n, samples, valid);
+        WaveDetail::highpassZeroPhase (samples, valid, fs, fc);
+        for (int64_t p = t0; p < t1; ++p)
+        {
+            const int i = (int) (p - c0);
+            if (i < 0 || i >= n || valid[(size_t) i] == 0) continue;
+            peak = std::max (peak, (double) std::abs (samples[(size_t) i]));
+        }
+    };
+    for (int ch : chans)
+    {
+        if (sA) consider (gA, ch);
+        if (sB) consider (gB, ch);
+        if (sRaw) consider (gRaw, ch);
+        if (sAl) consider (gAl, ch);
+    }
+    const double gain = peak > 1.0e-12 ? juce::jlimit (kVertMin, kVertMax, 0.9 / peak) : 1.0;
+    proc.setUi ("wv_hfz", gain);
+}
+
 // ------------------------------------------------------------------ painting
 void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce::String& label,
                           const std::vector<std::array<int, 4>>& traces, int stream, const std::vector<Event>& ev,
-                          const std::vector<ZcrFrame>& zcr, double fs)
+                          const std::vector<ZcrFrame>& zcr, double fs, bool hfDetail, double hfCutoffHz)
 {
     const bool db = proc.uiBool ("wv_db", false);
     auto& core = proc.core();
@@ -315,7 +412,7 @@ void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce:
 
     const float cy = (float) r.getCentreY();
     const float hh = (float) r.getHeight() * 0.5f - 3.0f;
-    const double vz = verticalGain();
+    const double vz = hfDetail ? hfGain() : verticalGain();
     const int qOff = preFader() ? kPreOffset : 0;           // pre-fader: query the copy taken before trim / polarity
     const auto mapM = [db, vz] (float v) -> float { return mapAmplitude (v, vz, db); };
     const auto mapY = [&] (float v) { return cy - mapM (v) * hh; };
@@ -342,15 +439,22 @@ void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce:
                 if (m * std::pow (10.0, e) * pxPerAmp >= 26.0) { step = m * std::pow (10.0, e); found = true; break; }
             if (found) break;
         }
-        const int dec = step >= 0.1 ? 2 : step >= 0.01 ? 3 : step >= 0.001 ? 4 : step >= 0.0001 ? 5 : 6;
+        // A short lane can make the 26 px step larger than the visible amplitude. Keep at least
+        // one true-level line inside the lane so the scale stays readable.
+        const double edgeAmp = 1.0 / std::max (vz, 1.0e-12);
+        while (step > edgeAmp * 0.5 && step > 1.0e-15) step *= 0.5;
+        int dec = 2;
+        for (double s = 0.1; step < s * 0.999 && dec < 12; s *= 0.1) ++dec;
         gridLine (0.0f, "0");
         for (int k = 1; (double) k * step * vz <= 8.0 && k < 400; ++k)
         {
             const float m = (float) ((double) k * step * vz);
             if (m > 1.06f) break;
-            const auto txt = juce::String ((double) k * step, dec).trimCharactersAtEnd ("0").trimCharactersAtEnd (".");
-            gridLine (m, txt.isEmpty() ? "0" : txt); gridLine (-m, "-" + txt);
+            const auto txt = amplitudeText ((double) k * step, dec);
+            gridLine (m, txt); gridLine (-m, "-" + txt);
         }
+        gridLine (1.0f, amplitudeText (edgeAmp, std::max (dec, 3)));
+        gridLine (-1.0f, "-" + amplitudeText (edgeAmp, std::max (dec, 3)));
     }
     else
     {
@@ -383,6 +487,72 @@ void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce:
     const float dotMix = (float) juce::jlimit (0.0, 1.0, (1.0 / sppL - 5.0) / 3.0);
     const int envPix = juce::jmax (1, (int) std::lround ((float) widthPx * scale));
     PeakPyramid::Result res;
+    const int64_t visN = std::max<int64_t> (0, vp.t1 - vp.t0);
+    if (hfDetail && visN > WaveDetail::kMaxSamples)
+    {
+        g.restoreState();
+        g.setColour (theme::grid);
+        g.drawRect (r);
+        g.setColour (theme::dim);
+        g.setFont (12.0f);
+        g.drawText ("HF detail: zoom the time window until it holds at most 1000000 samples", r.reduced (8), juce::Justification::centred);
+        return;
+    }
+
+    std::vector<float> hfSamp;
+    std::vector<uint8_t> hfValid;
+    int64_t hfOrigin = 0;
+    double hfPeak = 0.0;
+    bool hfAny = false;
+    const auto loadFiltered = [&] (int group, int ch, int64_t a, int64_t b)
+    {
+        const int margin = WaveDetail::marginSamples (fs, hfCutoffHz);
+        hfOrigin = a - margin;
+        const int n = (int) std::max<int64_t> (0, b - a + 2 * (int64_t) margin);
+        core.copyWave (group + qOff, ch, hfOrigin, n, hfSamp, hfValid);
+        WaveDetail::highpassZeroPhase (hfSamp, hfValid, fs, hfCutoffHz);
+    };
+    const auto fillFromFiltered = [&] (int64_t a, int64_t b, int numPix)
+    {
+        res.mn.assign ((size_t) numPix, 0.0f);
+        res.mx.assign ((size_t) numPix, 0.0f);
+        res.rms.assign ((size_t) numPix, 0.0f);
+        res.valid.assign ((size_t) numPix, 0);
+        if (numPix <= 0 || b <= a) return;
+        for (int px = 0; px < numPix; ++px)
+        {
+            const int64_t p0 = a + (int64_t) std::floor ((double) (b - a) * px / numPix);
+            int64_t p1 = a + (int64_t) std::floor ((double) (b - a) * (px + 1) / numPix);
+            if (p1 <= p0) p1 = p0 + 1;
+            bool any = false;
+            float mn = 0.0f, mx = 0.0f;
+            double ss = 0.0;
+            int cnt = 0;
+            for (int64_t p = p0; p < p1; ++p)
+            {
+                const int i = (int) (p - hfOrigin);
+                if (i < 0 || i >= (int) hfSamp.size() || hfValid[(size_t) i] == 0) continue;
+                const float v = hfSamp[(size_t) i];
+                if (! any) { mn = mx = v; any = true; }
+                else { mn = std::min (mn, v); mx = std::max (mx, v); }
+                ss += (double) v * v;
+                ++cnt;
+                if (p >= vp.t0 && p < vp.t1)
+                {
+                    hfAny = true;
+                    hfPeak = std::max (hfPeak, (double) std::abs (v));
+                }
+            }
+            if (any)
+            {
+                res.mn[(size_t) px] = mn;
+                res.mx[(size_t) px] = mx;
+                res.rms[(size_t) px] = (float) std::sqrt (ss / cnt);
+                res.valid[(size_t) px] = 1;
+            }
+        }
+    };
+
     for (auto it = traces.begin(); it != traces.end(); ++it)       // delta first (back), A last (front)
     {
         const int group = (*it)[0], ch = (*it)[1], kind = (*it)[2];
@@ -392,7 +562,12 @@ void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce:
         {
             // True signed min/max only — never force ±|peak| or ±rms. Symmetrising around 0
             // would hide polarity / phase (a unipolar pulse would look like a bipolar one).
-            core.queryWave (group + qOff, ch, vp.t0, vp.t1, envPix, res);
+            if (hfDetail)
+            {
+                loadFiltered (group, ch, vp.t0, vp.t1);
+                fillFromFiltered (vp.t0, vp.t1, envPix);
+            }
+            else core.queryWave (group + qOff, ch, vp.t0, vp.t1, envPix, res);
             for (int px = 0; px < (int) res.valid.size(); ++px)
             {
                 if (! res.valid[(size_t) px]) continue;
@@ -410,7 +585,12 @@ void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce:
         {
             const int64_t q0 = (int64_t) std::floor (vp.left()) - 1;
             const int n = (int) juce::jlimit<int64_t> (2, (int64_t) widthPx * 10 + 8, (int64_t) std::ceil (vp.left() + vp.spanD()) + 1 - q0);
-            core.queryWave (group + qOff, ch, q0, q0 + n, n, res);                  // n columns over n samples: one sample per column
+            if (hfDetail)
+            {
+                loadFiltered (group, ch, q0, q0 + n);
+                fillFromFiltered (q0, q0 + n, n);                                  // one filtered sample per column
+            }
+            else core.queryWave (group + qOff, ch, q0, q0 + n, n, res);            // n columns over n samples: one sample per column
             if (! res.valid.empty())
             {
                 juce::Path line;
@@ -499,7 +679,13 @@ void WavePanel::drawLane (juce::Graphics& g, juce::Rectangle<int> r, const juce:
     g.drawRect (r);
     g.setColour (theme::text.withAlpha (0.8f));
     g.setFont (11.0f);
-    g.drawText (label, r.getX() + 4, r.getY() + 2, 160, 14, juce::Justification::centredLeft, false);
+    juce::String shown = label;
+    if (hfDetail)
+    {
+        shown += "   peak " + juce::String (ampToDb (hfPeak), 1) + " dB";
+        if (! hfAny) shown += "   (no raw samples in this window)";
+    }
+    g.drawText (shown, r.getX() + 4, r.getY() + 2, juce::jmax (40, r.getWidth() - 8), 14, juce::Justification::centredLeft, false);
 }
 
 void WavePanel::paint (juce::Graphics& g)
@@ -542,8 +728,11 @@ void WavePanel::paint (juce::Graphics& g)
     std::vector<int> chans;
     if (mode == 4) { chans = { chL, chR }; } else chans = { juce::jlimit (0, 3, mode) };
 
-    struct Lane { juce::String label; std::vector<std::array<int, 4>> traces; int stream; };
+    struct Lane { juce::String label; std::vector<std::array<int, 4>> traces; int stream; bool hf = false; };
     std::vector<Lane> lanes;
+    const bool wantHf = proc.uiBool ("wv_hf", false);
+    const double hfHz = WaveDetail::cutoffHz (proc.uiInt ("wv_hfc", 2));
+    const juce::String hfTag = "HF display > " + juce::String ((int) std::lround (hfHz)) + " Hz";
     for (int ch : chans)
     {
         const juce::String cn = kChanNames[ch];
@@ -554,18 +743,29 @@ void WavePanel::paint (juce::Graphics& g)
         if (sA)   tr.push_back ({ gA, ch, 0, 0 });
         if (! stacked)
         {
-            lanes.push_back ({ cn + "  " + juce::String (sA ? "A " : "") + (sB ? "B " : "") + (sRaw ? "Delta " : "") + (sAl ? "Delta(al) " : ""), tr, -1 });
+            lanes.push_back ({ cn + "  " + juce::String (sA ? "A " : "") + (sB ? "B " : "") + (sRaw ? "Delta " : "") + (sAl ? "Delta(al) " : ""), tr, -1, false });
         }
         else
         {
-            if (sA) lanes.push_back ({ cn + "  A", { { gA, ch, 0, 0 } }, 0 });
-            if (sB) lanes.push_back ({ cn + "  B", { { gB, ch, 1, 0 } }, 1 });
+            if (sA) lanes.push_back ({ cn + "  A", { { gA, ch, 0, 0 } }, 0, false });
+            if (sB) lanes.push_back ({ cn + "  B", { { gB, ch, 1, 0 } }, 1, false });
             std::vector<std::array<int, 4>> dt;
             if (sRaw) dt.push_back ({ gRaw, ch, 2, 0 });
             if (sAl) dt.push_back ({ gAl, ch, 3, 0 });
-            if (! dt.empty()) lanes.push_back ({ cn + "  Delta", dt, 2 });
+            if (! dt.empty()) lanes.push_back ({ cn + "  Delta", dt, 2, false });
         }
     }
+    if (wantHf)
+        for (int ch : chans)
+        {
+            std::vector<std::array<int, 4>> tr;
+            if (sRaw) tr.push_back ({ gRaw, ch, 2, 0 });
+            if (sAl)  tr.push_back ({ gAl, ch, 3, 0 });
+            if (sB)   tr.push_back ({ gB, ch, 1, 0 });
+            if (sA)   tr.push_back ({ gA, ch, 0, 0 });
+            if (! tr.empty())
+                lanes.push_back ({ juce::String (kChanNames[ch]) + "  " + hfTag, tr, -1, true });
+        }
 
     std::vector<Event> events;
     std::vector<ZcrFrame> zcr;
@@ -586,7 +786,8 @@ void WavePanel::paint (juce::Graphics& g)
         for (int i = 0; i < n; ++i)
         {
             auto r = juce::Rectangle<int> (plot.getX(), plot.getY() + i * (laneH + gap), plot.getWidth(), laneH);
-            drawLane (g, r, lanes[(size_t) i].label, lanes[(size_t) i].traces, lanes[(size_t) i].stream, events, zcr, fs);
+            drawLane (g, r, lanes[(size_t) i].label, lanes[(size_t) i].traces, lanes[(size_t) i].stream, events, zcr, fs,
+                      lanes[(size_t) i].hf, hfHz);
         }
     }
     else
@@ -640,6 +841,7 @@ void WavePanel::paint (juce::Graphics& g)
     const bool follows = followOn();
     juce::String st = "span " + juce::String ((double) vp.span() / fs, vp.span() < fs ? 4 : 2) + " s  |  " + (follows ? "follow" : "free") + (core.isFrozen() ? "  |  FROZEN" : "") + (preFader() ? "  |  PRE-FADER" : "  |  post-fader")
                     + (std::abs (verticalGain() - 1.0) > 0.005 ? "  |  V x" + juce::String (verticalGain(), verticalGain() < 10.0 ? 2 : 1) + " (" + juce::String (20.0 * std::log10 (verticalGain()), 1) + " dB)" : juce::String())
+                    + (proc.uiBool ("wv_hf", false) ? "  |  " + hfTag + "  HF V x" + juce::String (hfGain(), hfGain() < 10.0 ? 2 : 1) : juce::String())
                     + (snap != nullptr && snap->playing ? "  |  host playing" : "");
     if (mouseX >= plot.getX() && mouseX <= plot.getRight())
         st = "t = " + timeString ((double) vp.xToTime ((float) (mouseX - plot.getX())) / fs) + "   " + st;

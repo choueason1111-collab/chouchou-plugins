@@ -261,11 +261,17 @@ ToolsPanel::ToolsPanel (Proc& p, std::function<juce::Component*()> target, WaveP
         pg.addSlider (proc, "Averaging", "averaging", 0.0, 0.98, 0.01, 0.5);
         pg.addCombo (proc, "Channels", "chMode", { "Left", "Right", "Mid (M)", "Side (S)", "Sum L+R" }, 0, 2);
         pg.addCombo (proc, "Normalisation", "normMode", { "Amplitude (dB)", "Power (dB)", "PSD (dB/Hz)" }, 0, 0);
+        pg.addLabel ("Amplitude mode is calibrated for tones. A noise bin then reads high by 10 log10(ENBW). PSD mode applies that correction. Peak markers correct the window gain; the spectrum bins themselves are unchanged.");
         pg.addComboValues (proc, "Octave bands", "octave", { "Off", "1/1", "1/3", "1/6", "1/12" }, { 0, 1, 3, 6, 12 }, 3);
         pg.addSlider (proc, "Noise floor (Delta)", "noiseFloor", -140.0, -30.0, 1.0, -90.0, " dB");
         pg.addSlider (proc, "Peak hold decay", "peakDecay", 1.0, 120.0, 1.0, 20.0, " dB/s");
         pg.addSlider (proc, "Long average", "avgSeconds", 0.5, 60.0, 0.5, 5.0, " s");
         pg.addButton ("Reset max / peak hold", [this] { proc.core().resetMaxSpectrum(); });
+        pg.addLabel ("Spectrum shortcuts (single key)");
+        pg.addCustom (new UiText (proc, "sc_in", "+", false), 24);
+        pg.addCustom (new UiText (proc, "sc_out", "-", false), 24);
+        pg.addCustom (new UiText (proc, "sc_fit", "f", false), 24);
+        pg.addCustom (new UiText (proc, "sc_sel", "z", false), 24);
     }
     // ---- Display (colour chain)
     {

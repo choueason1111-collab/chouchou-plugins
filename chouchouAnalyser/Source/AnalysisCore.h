@@ -100,6 +100,8 @@ public:
     // data access (UI thread)
     std::shared_ptr<const Snapshot> getSnapshot() const;
     void queryWave (int group, int chan, int64_t t0, int64_t t1, int numPix, PeakPyramid::Result& r, bool allowExact = true);
+    // Exact stored samples for [t0, t0 + n). A sample outside the raw history stays invalid: no pyramid fallback.
+    void copyWave (int group, int chan, int64_t t0, int n, std::vector<float>& out, std::vector<uint8_t>& valid);
     std::vector<Event> getEvents (int64_t t0, int64_t t1);
     std::vector<ZcrFrame> getZcr (int64_t t0, int64_t t1);
     SegmentStats segmentStats (int64_t t0, int64_t t1);

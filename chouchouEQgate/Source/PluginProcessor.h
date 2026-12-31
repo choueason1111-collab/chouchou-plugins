@@ -80,6 +80,15 @@ private:
         std::vector<float> window;
         std::vector<float> smoothedMag;
         std::vector<float> dryDelay;
+       #ifndef CHOUCHOU_EQGATE_LEGACY
+        std::vector<float> mag;
+        std::vector<float> level;
+        std::vector<float> peakAmp;
+        std::vector<float> peakPos;
+        std::vector<float> tonality;
+        std::vector<int> peaks;
+        std::vector<int> owner;
+       #endif
         int writePos = 0;
         int outRead = 0;
         int outAvailable = 0;
@@ -97,6 +106,16 @@ private:
                      float attackCoeff,
                      float releaseCoeff);
 
+   #ifndef CHOUCHOU_EQGATE_LEGACY
+    void gateSpectrum (ChannelState& ch,
+                       float amount,
+                       float thresholdLin,
+                       float mix,
+                       float makeupLin,
+                       float attackCoeff,
+                       float releaseCoeff);
+   #endif
+
     static float timeMsToCoeff (float timeMs, float hopSeconds) noexcept;
     static int fftSizeChoiceToOrder (int choiceIndex) noexcept;
 
@@ -113,6 +132,11 @@ private:
     float agCoeff = 0.01f;
     float inPower = 1.0e-8f;
     float wetPower = 1.0e-8f;
+   #ifndef CHOUCHOU_EQGATE_LEGACY
+    float agGain = 1.0f;
+    float agGainCoeff = 0.01f;
+    std::vector<float> leakage;
+   #endif
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NewProjectAudioProcessor)
 };

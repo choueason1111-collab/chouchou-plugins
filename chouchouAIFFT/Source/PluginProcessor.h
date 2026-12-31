@@ -7,6 +7,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "PeriodicHann.h"
 #include <array>
 #include <vector>
 
@@ -72,10 +73,10 @@ private:
     juce::dsp::FFT fft2048 { 11 };
     juce::dsp::FFT fft4096 { 12 };
 
-    juce::dsp::WindowingFunction<float> hann512  { 512,  juce::dsp::WindowingFunction<float>::hann };
-    juce::dsp::WindowingFunction<float> hann1024 { 1024, juce::dsp::WindowingFunction<float>::hann };
-    juce::dsp::WindowingFunction<float> hann2048 { 2048, juce::dsp::WindowingFunction<float>::hann };
-    juce::dsp::WindowingFunction<float> hann4096 { 4096, juce::dsp::WindowingFunction<float>::hann };
+    PeriodicHann hann512  { 512 };
+    PeriodicHann hann1024 { 1024 };
+    PeriodicHann hann2048 { 2048 };
+    PeriodicHann hann4096 { 4096 };
 
     int fftOrder = 10;
     int fftSize  = 1024;
@@ -109,7 +110,7 @@ private:
     void allocateMaxBuffers (Chan& c);
     void clearChanState (Chan& c);
     juce::dsp::FFT& currentFft() noexcept;
-    juce::dsp::WindowingFunction<float>& currentHann() noexcept;
+    PeriodicHann& currentHann() noexcept;
 
     void pushSample (Chan& c, int chIndex, float inputSample, float& outputSample,
                      int experiment, float shift, float shiftreel, float shiftimage,

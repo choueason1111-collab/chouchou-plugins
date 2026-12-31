@@ -14,6 +14,8 @@
             file="Source/PluginProcessor.cpp"/>
       <FILE id="cCpPrh" name="PluginProcessor.h" compile="0" resource="0"
             file="Source/PluginProcessor.h"/>
+      <FILE id="cCpSpr" name="SpectralRegions.h" compile="0" resource="0"
+            file="Source/SpectralRegions.h"/>
       <FILE id="cCpEdc" name="PluginEditor.cpp" compile="1" resource="0"
             file="Source/PluginEditor.cpp"/>
       <FILE id="cCpEdh" name="PluginEditor.h" compile="0" resource="0" file="Source/PluginEditor.h"/>

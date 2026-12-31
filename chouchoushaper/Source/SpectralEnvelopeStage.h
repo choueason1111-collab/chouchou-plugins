@@ -16,6 +16,7 @@
 
 #include <JuceHeader.h>
 #include "EnvelopeCore.h"
+#include "SpectralRegions.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -94,6 +95,8 @@ public:
             ch.dryDelay.assign ((size_t) fftSize, 0.0f);
             ch.followers.assign ((size_t) nb, {});
             ch.gainDb.assign ((size_t) nb, 0.0f);
+            ch.regions.prepare (fftSize);
+            ch.scRegions.prepare (fftSize);
             // Start like the steady state so the first output samples get all overlapping frames.
             ch.writePos = fftSize - hopSize;
             ch.outRead = 0;
@@ -172,6 +175,7 @@ private:
         std::vector<float> inputFifo, scFifo, ola, outFifo, fftData, scFftData, dryDelay;
         std::vector<chouchou::env::FollowerPair> followers;
         std::vector<float> gainDb;
+        chouchou_spectral::Regions regions, scRegions;
         int writePos = 0, outRead = 0, outAvailable = 0, dryWrite = 0;
     };
 
@@ -214,6 +218,10 @@ private:
         const float cS = msToCoeff (p.slowMs, hopSec);
         const float cG = msToCoeff (std::max (0.5f, p.fastMs * 0.25f), hopSec);
         const bool unity = p.shape.isUnity();
+        const float tonalityCoeff = msToCoeff (30.0f, hopSec);
+        ch.regions.analyse (ch.fftData.data(), tonalityCoeff);
+        if (useSc)
+            ch.scRegions.analyse (ch.scFftData.data(), tonalityCoeff);
 
         const float binHz = (float) sr / (float) fftSize;
         const int loBin = juce::jlimit (0, nb - 1, (int) std::floor (p.loHz / binHz));
@@ -222,9 +230,9 @@ private:
         // Detection + target gain per bin.
         for (int k = 0; k < nb; ++k)
         {
-            const float* src = useSc ? ch.scFftData.data() : ch.fftData.data();
-            const float re = src[2 * k], im = src[2 * k + 1];
-            const float mag = std::sqrt (re * re + im * im) * magNorm;
+            // One level per spectral peak: the Hann lobe of a partial is not
+            // split into bins that would each follow a different envelope.
+            const float mag = (useSc ? ch.scRegions.level[(size_t) k] : ch.regions.level[(size_t) k]) * magNorm;
 
             auto& f = ch.followers[(size_t) k];
             f.push (mag, cF, cS);
@@ -238,6 +246,22 @@ private:
             scratchSustain[(size_t) k] = b.sustainDb;
         }
 
+        auto unifyRegions = [&] (std::vector<float>& values)
+        {
+            const auto& regions = useSc ? ch.scRegions : ch.regions;
+            if (regions.peaks.empty())
+                return;
+            for (int peak : regions.peaks)
+            {
+                if (peak < 0 || peak >= nb)
+                    continue;
+                const float held = values[(size_t) peak];
+                for (int k = 0; k < nb; ++k)
+                    if (regions.owner[(size_t) k] == peak)
+                        values[(size_t) k] = held;
+            }
+        };
+
         double wSum = 0.0, wRatio = 0.0, wAttack = 0.0, wSustain = 0.0, wTotal = 0.0;
 
         // Smoothing across frequency (forward + backward one-pole, in dB).
@@ -250,6 +274,9 @@ private:
                 scratchDb[(size_t) k] += a * (scratchDb[(size_t) (k + 1)] - scratchDb[(size_t) k]);
         }
 
+        if (! unity)
+            unifyRegions (scratchDb);
+
         for (int k = 0; k < nb; ++k)
         {
             float& g = ch.gainDb[(size_t) k];
@@ -257,7 +284,14 @@ private:
             g = target < g ? target : g + cG * (target - g);
             if (std::abs (g - target) < 1.0e-4f)
                 g = target;
+        }
 
+        if (! unity)
+            unifyRegions (ch.gainDb);
+
+        for (int k = 0; k < nb; ++k)
+        {
+            const float g = ch.gainDb[(size_t) k];
             float& re = ch.fftData[(size_t) (2 * k)];
             float& im = ch.fftData[(size_t) (2 * k + 1)];
             const float inMag = publishMeter ? std::sqrt (re * re + im * im) * magNorm : 0.0f;

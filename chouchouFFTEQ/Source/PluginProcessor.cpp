@@ -300,7 +300,7 @@ juce::dsp::FFT& ChouchouFFTEQAudioProcessor::currentFft() noexcept
     }
 }
 
-juce::dsp::WindowingFunction<float>& ChouchouFFTEQAudioProcessor::currentHann() noexcept
+PeriodicHann& ChouchouFFTEQAudioProcessor::currentHann() noexcept
 {
     switch (fftOrder)
     {
@@ -398,29 +398,17 @@ float ChouchouFFTEQAudioProcessor::readDelay (std::vector<float>& d, int& pos, f
 
 void ChouchouFFTEQAudioProcessor::readPolar (const std::vector<float>& spectrum, int idx, float& mag, float& phase) const noexcept
 {
-    float re, im;
-    if (idx <= 0) { re = spectrum[0]; im = 0.0f; }
-    else if (idx >= fftSize / 2) { re = spectrum[1]; im = 0.0f; }
-    else
-    {
-        re = spectrum[(size_t) (2 * idx)];
-        im = spectrum[(size_t) (2 * idx + 1)];
-    }
+    // JUCE real FFT, non-negative frequencies: interleaved re/im, DC at 0, Nyquist at N/2.
+    const float re = spectrum[(size_t) (2 * idx)];
+    const float im = spectrum[(size_t) (2 * idx + 1)];
     mag = std::sqrt (re * re + im * im);
     phase = std::atan2 (im, re);
 }
 
 void ChouchouFFTEQAudioProcessor::writePolar (std::vector<float>& spectrum, int idx, float mag, float phase) const noexcept
 {
-    const float re = mag * std::cos (phase);
-    const float im = mag * std::sin (phase);
-    if (idx <= 0) spectrum[0] = re;
-    else if (idx >= fftSize / 2) spectrum[1] = re;
-    else
-    {
-        spectrum[(size_t) (2 * idx)] = re;
-        spectrum[(size_t) (2 * idx + 1)] = im;
-    }
+    spectrum[(size_t) (2 * idx)] = mag * std::cos (phase);
+    spectrum[(size_t) (2 * idx + 1)] = mag * std::sin (phase);
 }
 
 void ChouchouFFTEQAudioProcessor::processAnalysis (Analyser& a, std::vector<float>& dest)

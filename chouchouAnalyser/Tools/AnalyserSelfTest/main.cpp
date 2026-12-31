@@ -7,6 +7,7 @@
 #include "Export.h"
 #include "SpectrumColourMap.h"
 #include "WaveMapping.h"
+#include "WaveDetail.h"
 #include <iostream>
 #include <random>
 
@@ -1438,6 +1439,124 @@ void testWaveMapping()
     expect (in == 1000 && out == 5000, "In / Out are ordered");
 }
 
+double rmsRange (const std::vector<float>& x, int a, int b)
+{
+    double s = 0.0;
+    const int n = std::max (1, b - a);
+    for (int i = a; i < b; ++i) s += (double) x[(size_t) i] * (double) x[(size_t) i];
+    return std::sqrt (s / n);
+}
+
+void testWaveDetail()
+{
+    std::cout << "waveform HF display\n";
+    const double fs = kFs;
+    const double fc = 4000.0;
+    const int n = (int) fs;                       // 1 s
+    const int margin = WaveDetail::marginSamples (fs, fc);
+    expect (margin >= 64, "HF display margin covers the filter settling");
+
+    auto makeTone = [&] (double f, double amp)
+    {
+        std::vector<float> x ((size_t) n);
+        for (int i = 0; i < n; ++i) x[(size_t) i] = (float) (amp * std::sin (2.0 * kPi * f * i / fs));
+        return x;
+    };
+    auto filtered = [&] (std::vector<float> x)
+    {
+        std::vector<uint8_t> valid (x.size(), 1);
+        WaveDetail::highpassZeroPhase (x, valid, fs, fc);
+        return x;
+    };
+
+    const auto low = makeTone (200.0, 0.5);
+    const auto high = makeTone (12000.0, 0.001);
+    const auto lowF = filtered (low);
+    const auto highF = filtered (high);
+    const int a = margin + 2000, b = n - margin - 2000;
+    const double lowAtt = 20.0 * std::log10 (rmsRange (lowF, a, b) / rmsRange (low, a, b));
+    const double highAtt = 20.0 * std::log10 (rmsRange (highF, a, b) / rmsRange (high, a, b));
+    expect (lowAtt < -40.0, "HF display rejects a 200 Hz tone below the 4 kHz cutoff");
+    expect (std::abs (highAtt) < 1.0, "HF display keeps a 12 kHz tone within 1 dB");
+    std::cout << "    200 Hz " << lowAtt << " dB, 12 kHz " << highAtt << " dB\n";
+
+    // A constant gain stays linear on the display filter: no new component is created by the view itself.
+    auto half = high;
+    for (auto& v : half) v *= 0.5f;
+    const auto halfF = filtered (half);
+    double maxErr = 0.0, maxRef = 0.0;
+    for (int i = a; i < b; ++i)
+    {
+        maxErr = std::max (maxErr, std::abs ((double) halfF[(size_t) i] - 0.5 * (double) highF[(size_t) i]));
+        maxRef = std::max (maxRef, std::abs ((double) highF[(size_t) i]));
+    }
+    expect (maxRef > 0.0 && maxErr < 1.0e-6 * std::max (1.0, maxRef), "HF display of a half-gain tone is exactly half");
+
+    // Zero phase: a symmetric burst stays centred on the sample where it was placed.
+    std::vector<float> burst ((size_t) n, 0.0f);
+    const int centre = n / 2;
+    for (int i = -80; i <= 80; ++i)
+    {
+        const double w = 0.5 - 0.5 * std::cos (kPi * (i + 80) / 80.0);
+        burst[(size_t) (centre + i)] = (float) (w * std::sin (2.0 * kPi * 10000.0 * i / fs));
+    }
+    const auto burstF = filtered (burst);
+    const auto peakIndex = [&] (const std::vector<float>& x)
+    {
+        int at = centre;
+        float peak = 0.0f;
+        for (int i = centre - 200; i <= centre + 200; ++i)
+            if (std::abs (x[(size_t) i]) > peak) { peak = std::abs (x[(size_t) i]); at = i; }
+        return at;
+    };
+    const auto centroid = [&] (const std::vector<float>& x)
+    {
+        double w = 0.0, m = 0.0;
+        for (int i = centre - 200; i <= centre + 200; ++i)
+        {
+            const double e = (double) x[(size_t) i] * (double) x[(size_t) i];
+            w += e;
+            m += e * (double) i;
+        }
+        return w > 0.0 ? m / w : (double) centre;
+    };
+    const int rawPeak = peakIndex (burst), filtPeak = peakIndex (burstF);
+    const double rawC = centroid (burst), filtC = centroid (burstF);
+    expect (std::abs (filtPeak - rawPeak) <= 1, "HF display keeps a burst peak on its measured sample");
+    expect (std::abs (filtC - rawC) <= 1.0, "HF display keeps the burst energy on its measured time");
+    std::cout << "    burst peak " << rawPeak << " -> " << filtPeak << ", centroid " << rawC << " -> " << filtC << "\n";
+
+    // The stored waveform is the measurement. Filtering a copy must leave the raw history untouched.
+    auto core = makeCore();
+    Sig lf = sine (200.0, 0.4, 0.25);
+    Sig hf = sine (12000.0, 0.002, 0.25);
+    Sig mix = plus (lf, hf);
+    feed (*core, mix, mix);
+    const int64_t end = core->writePosition();
+    const int64_t t0 = end - (int64_t) (0.1 * fs);
+    std::vector<float> stored, again;
+    std::vector<uint8_t> valid, valid2;
+    core->copyWave (gA, chL, t0, 4800, stored, valid);
+    expect (stored.size() == 4800 && std::find (valid.begin(), valid.end(), (uint8_t) 0) == valid.end(), "copyWave returns the stored samples");
+    bool same = true;
+    for (int i = 0; i < 4800; ++i)
+    {
+        const int64_t p = t0 + i;
+        const float expectSample = mix.l[(size_t) (mix.size() - (end - p))];
+        if (std::abs (stored[(size_t) i] - expectSample) > 1.0e-6f) same = false;
+    }
+    expect (same, "copyWave matches the samples that were fed");
+    auto shown = stored;
+    WaveDetail::highpassZeroPhase (shown, valid, fs, fc);
+    core->copyWave (gA, chL, t0, 4800, again, valid2);
+    expect (again == stored, "HF display filtering leaves the stored waveform unchanged");
+    const double shownRms = rmsRange (shown, 400, 4400);
+    const double storedRms = rmsRange (stored, 400, 4400);
+    expect (shownRms < 0.05 * storedRms, "HF display of the mixed signal is the small 12 kHz part");
+    expect (shownRms > 0.0005, "HF display still shows the 12 kHz part that the full waveform hides");
+    std::cout << "    stored rms " << storedRms << ", HF rms " << shownRms << "\n";
+}
+
 } // namespace
 
 int main()
@@ -1457,6 +1576,7 @@ int main()
     testExports();
     testColourMap();
     testWaveMapping();
+    testWaveDetail();
 
     std::cout << "\n" << gChecks << " checks, " << gFails << " failed\n";
     std::cout << (gFails == 0 ? "ALL PASS" : "SOME FAILED") << "\n";

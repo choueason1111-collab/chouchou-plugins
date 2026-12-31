@@ -1479,6 +1479,211 @@ int main()
         }
     }
 
+    std::cout << "\n[MESURES]\n";
+    {
+        auto dbOf = [] (double ratio) { return 20.0 * std::log10 (std::max (ratio, 1.0e-15)); };
+        auto thdDb = [&] (const std::vector<float>& x, int from, int len, double hz)
+        {
+            const double fund = std::sqrt (std::max (0.0, goertzel (x, from, len, hz)));
+            double harm = 0.0;
+            for (int k = 2; k <= 8 && k * hz < kSr * 0.45; ++k)
+                harm += goertzel (x, from, len, k * hz);
+            return dbOf (std::sqrt (harm) / std::max (fund, 1.0e-15));
+        };
+
+        const auto tone997 = sine (48000, 1000.0, 0.2f);
+        const int settle = 16000;
+        const int measLen = 24000;
+
+        for (float sizeChoice : { 0.0f, 1.0f, 2.0f, 3.0f })
+        {
+            Rig r;
+            setParam (r.p, "fftOn", 1.0f);
+            setParam (r.p, "fftSize", sizeChoice);
+            r.prepare();
+            const auto out = r.render (tone997);
+            const int latency = r.p->getLatencySamples();
+            const double err = delayedError (out, tone997, latency);
+            expect (err < 2.0e-5, "FFT neutre reste l'entree retardee, taille " + std::to_string ((int) r.p->getFftSize()),
+                    "err " + std::to_string (err) + " lat " + std::to_string (latency));
+        }
+
+        Rig unity;
+        setParam (unity.p, "fftOn", 1.0f);
+        unity.prepare();
+        const auto full = unity.render (tone997);
+
+        Rig half;
+        setParam (half.p, "fftOn", 1.0f);
+        setParam (half.p, "mulReel", 0.5f);
+        setParam (half.p, "mulImage", 0.5f);
+        half.prepare();
+        const auto scaled = half.render (tone997);
+
+        double scaleErr = 0.0;
+        for (int i = settle; i < (int) full.size(); ++i)
+            scaleErr = std::max (scaleErr, (double) std::abs (scaled[(size_t) i] - 0.5f * full[(size_t) i]));
+        const double thdFull = thdDb (full, settle, measLen, 1000.0);
+        const double thdHalf = thdDb (scaled, settle, measLen, 1000.0);
+        expect (scaleErr < 2.0e-5, "un gain spectral constant de 0.5 divise exactement le signal",
+                "err " + std::to_string (scaleErr));
+        expect (thdHalf < -80.0 && std::abs (thdHalf - thdFull) < 3.0,
+                "ce gain constant ne cree pas d'harmoniques",
+                "THD " + std::to_string (thdHalf) + " dB, reference " + std::to_string (thdFull) + " dB");
+
+        const auto tone1k = sine (48000, 1000.0, 0.2f);
+        for (int engine = 0; engine < 3; ++engine)
+        {
+            Rig dry;
+            dry.prepare();
+            const auto dryOut = dry.render (tone1k);
+
+            Rig eq;
+            armEqBand (eq, 0, 1000.0f, 6.0f);
+            setParam (eq.p, "eqEngine", (float) engine);
+            setParam (eq.p, "b0q", 2.0f);
+            eq.prepare();
+            const auto eqOut = eq.render (tone1k);
+            const double gainDb = dbOf (rms (eqOut, settle) / rms (dryOut, settle));
+            const double curveDb = eq.p->responseDb (1000.0);
+            const double toneThd = thdDb (eqOut, settle, measLen, 1000.0);
+            const double tol = engine == 2 ? 0.6 : 0.15;
+            expect (std::abs (gainDb - 6.0) < tol, "EQ +" + std::to_string (engine) + " : un sinus a 1 kHz monte de 6 dB",
+                    "mesure " + std::to_string (gainDb) + " dB, courbe " + std::to_string (curveDb) + " dB");
+            expect (toneThd < -80.0, "EQ +" + std::to_string (engine) + " : le boost reste lineaire",
+                    "THD " + std::to_string (toneThd) + " dB");
+        }
+
+        {
+            Rig dry;
+            dry.prepare();
+            const auto dryOut = dry.render (sine (48000, 50.0, 0.2f));
+            Rig shelf;
+            setParam (shelf.p, "eqOn", 1.0f);
+            setParam (shelf.p, "bandCount", 1.0f);
+            setParam (shelf.p, "b0on", 1.0f);
+            setParam (shelf.p, "b0type", 1.0f);
+            setParam (shelf.p, "b0freq", 200.0f);
+            setParam (shelf.p, "b0gain", 6.0f);
+            setParam (shelf.p, "b0q", 0.707f);
+            shelf.prepare();
+            const auto low = shelf.render (sine (48000, 50.0, 0.2f));
+            shelf.prepare();
+            const auto high = shelf.render (sine (48000, 8000.0, 0.2f));
+            Rig dryHi;
+            dryHi.prepare();
+            const auto dryHigh = dryHi.render (sine (48000, 8000.0, 0.2f));
+            const double lowDb = dbOf (rms (low, settle) / rms (dryOut, settle));
+            const double highDb = dbOf (rms (high, settle) / rms (dryHigh, settle));
+            expect (std::abs (lowDb - 6.0) < 0.4 && std::abs (highDb) < 0.3,
+                    "low shelf +6 dB monte les graves et laisse les aigus",
+                    "50 Hz " + std::to_string (lowDb) + " dB, 8 kHz " + std::to_string (highDb) + " dB");
+
+            Rig highShelf;
+            setParam (highShelf.p, "eqOn", 1.0f);
+            setParam (highShelf.p, "bandCount", 1.0f);
+            setParam (highShelf.p, "b0on", 1.0f);
+            setParam (highShelf.p, "b0type", 2.0f);
+            setParam (highShelf.p, "b0freq", 4000.0f);
+            setParam (highShelf.p, "b0gain", 6.0f);
+            setParam (highShelf.p, "b0q", 0.707f);
+            highShelf.prepare();
+            const auto hiBoost = highShelf.render (sine (48000, 8000.0, 0.2f));
+            highShelf.prepare();
+            const auto hiLow = highShelf.render (sine (48000, 200.0, 0.2f));
+            Rig dryLo;
+            dryLo.prepare();
+            const auto dryLow = dryLo.render (sine (48000, 200.0, 0.2f));
+            const double hiDb = dbOf (rms (hiBoost, settle) / rms (dryHigh, settle));
+            const double loDb = dbOf (rms (hiLow, settle) / rms (dryLow, settle));
+            expect (std::abs (hiDb - 6.0) < 0.4 && std::abs (loDb) < 0.3,
+                    "high shelf +6 dB monte les aigus et laisse les graves",
+                    "8 kHz " + std::to_string (hiDb) + " dB, 200 Hz " + std::to_string (loDb) + " dB");
+        }
+
+        {
+            const double binHz = 48000.0 / 2048.0;
+            const double toneHz = 43.0 * binHz;
+            const auto tone = sine (48000, toneHz, 0.25f);
+            bool windowsOk = true;
+            std::string detail;
+            for (int win = 0; win < 5; ++win)
+            {
+                Rig view;
+                view.p->setDisplayOpen (true);
+                setParam (view.p, "anOn", 1.0f);
+                setParam (view.p, "anFft", 1.0f);
+                setParam (view.p, "anWin", (float) win);
+                view.prepare();
+                view.render (tone);
+                view.p->pumpDisplays();
+                const auto frame = view.p->copyAnalyser();
+                const float peak = frame.peakCount > 0 ? frame.peaks[0] : 0.0f;
+                if (frame.peakCount <= 0 || std::abs ((double) peak - toneHz) >= binHz)
+                    windowsOk = false;
+                detail += std::to_string (win) + ":" + std::to_string (peak) + " ";
+            }
+            expect (windowsOk, "chaque fenetre d'analyse retrouve le sinus", detail);
+        }
+
+        {
+            Rig r;
+            setParam (r.p, "fftOn", 1.0f);
+            setParam (r.p, "experiment", 3.0f);
+            setParam (r.p, "offsetBins", 20.0f);
+            r.prepare();
+            const auto tone2k = sine (n, 2000.0);
+            const auto out = r.render (tone2k);
+            const double hz = peakHz (out, specFrom, specLen, 200.0, 4000.0, 2.0);
+            const double expectHz = 2000.0 - 20.0 * kSr / 1024.0;
+            expect (std::abs (hz - expectHz) < 40.0, "3_offset deplace le pic du nombre de bins demande",
+                    "2000 -> " + std::to_string (hz) + ", attendu " + std::to_string (expectHz));
+        }
+
+        {
+            const double binHz = 48000.0 / 2048.0;
+            const double toneHz = 43.0 * binHz;
+            Rig view;
+            view.p->setDisplayOpen (true);
+            setParam (view.p, "anOn", 1.0f);
+            setParam (view.p, "anFft", 1.0f);
+            setParam (view.p, "phOn", 1.0f);
+            view.prepare();
+            const auto stereo = sine (48000, toneHz, 0.25f);
+            view.render (stereo);
+            for (int i = 0; i < 4; ++i)
+                view.p->pumpDisplays();
+            const auto frame = view.p->copyAnalyser();
+            const auto phase = view.p->copyPhase();
+            const float peak = frame.peakCount > 0 ? frame.peaks[0] : 0.0f;
+            expect (frame.peakCount > 0 && std::abs ((double) peak - toneHz) < binHz,
+                    "l'analyseur affiche la frequence du sinus",
+                    "pic " + std::to_string (peak) + " Hz, attendu " + std::to_string (toneHz));
+            expect (! phase.x.empty() && phase.correlation > 0.99f,
+                    "la phase lit un signal mono comme correle",
+                    "points " + std::to_string (phase.x.size()) + " corr " + std::to_string (phase.correlation));
+        }
+
+        {
+            Rig saved;
+            setParam (saved.p, "eqOn", 1.0f);
+            setParam (saved.p, "bandCount", 1.0f);
+            setParam (saved.p, "b0on", 1.0f);
+            setParam (saved.p, "b0gain", 6.0f);
+            setParam (saved.p, "fftOn", 1.0f);
+            juce::MemoryBlock state;
+            saved.p->getStateInformation (state);
+            Rig loaded;
+            loaded.p->setStateInformation (state.getData(), (int) state.getSize());
+            const float gain = loaded.p->getAPVTS().getRawParameterValue ("b0gain")->load();
+            const float eqOn = loaded.p->getAPVTS().getRawParameterValue ("eqOn")->load();
+            const float fftOn = loaded.p->getAPVTS().getRawParameterValue ("fftOn")->load();
+            expect (std::abs (gain - 6.0f) < 0.05f && eqOn > 0.5f && fftOn > 0.5f,
+                    "l'etat sauvegarde recharge EQ, bande et FFT",
+                    "gain " + std::to_string (gain));
+        }
+    }
+
     std::cout << (gFails == 0 ? "TOUT PASSE\n" : ("ECHECS " + std::to_string (gFails) + "\n"));
     return gFails == 0 ? 0 : 1;
 }

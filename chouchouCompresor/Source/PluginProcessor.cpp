@@ -93,6 +93,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout NewProjectAudioProcessor::cr
         juce::ParameterID { "boostspeed", 5 }, "Expander speed",
         juce::NormalisableRange<float> { 0.0f, 100.0f, 0.1f }, 50.0f));
 
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "expknee", 1 }, "Expander knee",
+        juce::NormalisableRange<float> { 0.0f, 24.0f, 0.1f }, 6.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
     // --- Stage 2: COMP ---
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "highthresh", 6 }, "Compressor threshold",
@@ -117,6 +122,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout NewProjectAudioProcessor::cr
         juce::ParameterID { "compspeed", 5 }, "Compressor speed",
         juce::NormalisableRange<float> { 0.0f, 100.0f, 0.1f }, 50.0f));
 
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "compknee", 1 }, "Compressor knee",
+        juce::NormalisableRange<float> { 0.0f, 24.0f, 0.1f }, 6.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+
     // --- Stage 3: MIX / output ---
     params.push_back (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "mix", 5 }, "Mix",
@@ -134,6 +144,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout NewProjectAudioProcessor::cr
         juce::ParameterID { "fftsize", 5 }, "Window size",
         juce::StringArray { "512", "1024", "2048", "4096" },
         2));
+
+    params.push_back (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { "bands", 1 }, "Auditory bands", false));
 
     // --- Sidechain detection (per stage) ---
     params.push_back (std::make_unique<juce::AudioParameterBool> (
@@ -188,7 +201,13 @@ float NewProjectAudioProcessor::getHopMilliseconds() const noexcept
     return (float) (1000.0 * (double) hopSize / juce::jmax (1.0, currentSampleRate));
 }
 
-float NewProjectAudioProcessor::boostTargetGain (float magLin, float lowLin, float upRatio) noexcept
+float NewProjectAudioProcessor::followEnvelope (float env, float mag, float atkCoeff, float relCoeff) noexcept
+{
+    const float coeff = mag > env ? atkCoeff : relCoeff;
+    return env + coeff * (mag - env);
+}
+
+float NewProjectAudioProcessor::boostTargetGain (float magLin, float lowLin, float upRatio, float kneeDb) noexcept
 {
     const float noiseFloorLin = juce::Decibels::decibelsToGain (kBoostNoiseFloorDb)
                                 * kSpectralFullScale;
@@ -197,28 +216,92 @@ float NewProjectAudioProcessor::boostTargetGain (float magLin, float lowLin, flo
     if (upRatio <= 1.0f + 1.0e-4f)
         return 1.0f;
 
-    if (magLin < noiseFloorLin || magLin >= lowLin)
+    if (magLin < noiseFloorLin)
         return 1.0f;
 
     const float envDb = juce::Decibels::gainToDecibels (magLin / kSpectralFullScale, -160.0f);
     const float lowDb = juce::Decibels::gainToDecibels (lowLin / kSpectralFullScale, -160.0f);
     const float slope = 1.0f - 1.0f / upRatio;
-    return juce::Decibels::decibelsToGain ((lowDb - envDb) * slope);
+    const float under = lowDb - envDb; // positive when quieter than the threshold
+    const float knee = juce::jmax (0.0f, kneeDb);
+
+    if (knee <= 0.01f)
+    {
+        if (magLin >= lowLin)
+            return 1.0f;
+        return juce::Decibels::decibelsToGain (under * slope);
+    }
+
+    if (under <= -knee * 0.5f)
+        return 1.0f;
+    if (under >= knee * 0.5f)
+        return juce::Decibels::decibelsToGain (under * slope);
+
+    const float x = under + knee * 0.5f;
+    return juce::Decibels::decibelsToGain (slope * x * x / (2.0f * knee));
 }
 
-float NewProjectAudioProcessor::grTargetGain (float magLin, float highLin, float downRatio) noexcept
+float NewProjectAudioProcessor::grTargetGain (float magLin, float highLin, float downRatio, float kneeDb) noexcept
 {
     // Ratio 1 = Stage 2 bypass.
     if (downRatio <= 1.0f + 1.0e-4f)
         return 1.0f;
 
-    if (magLin <= highLin)
-        return 1.0f;
-
     const float envDb  = juce::Decibels::gainToDecibels (magLin / kSpectralFullScale, -160.0f);
     const float highDb = juce::Decibels::gainToDecibels (highLin / kSpectralFullScale, -160.0f);
     const float slope  = 1.0f - 1.0f / downRatio;
-    return juce::Decibels::decibelsToGain ((highDb - envDb) * slope);
+    const float over = envDb - highDb;
+    const float knee = juce::jmax (0.0f, kneeDb);
+
+    if (knee <= 0.01f)
+    {
+        if (magLin <= highLin)
+            return 1.0f;
+        return juce::Decibels::decibelsToGain ((highDb - envDb) * slope);
+    }
+
+    if (over <= -knee * 0.5f)
+        return 1.0f;
+    if (over >= knee * 0.5f)
+        return juce::Decibels::decibelsToGain (-over * slope);
+
+    const float x = over + knee * 0.5f;
+    return juce::Decibels::decibelsToGain (-slope * x * x / (2.0f * knee));
+}
+
+void NewProjectAudioProcessor::rebuildErbBands()
+{
+    erbBands.clear();
+    const float nyquist = (float) (0.5 * juce::jmax (1.0, currentSampleRate));
+    const float binHz = (float) currentSampleRate / (float) juce::jmax (1, fftSize);
+    float hz = 20.0f;
+    const int numBins = fftSize / 2;
+
+    while (hz < nyquist && (int) erbBands.size() < 64)
+    {
+        const float erb = 24.7f * (4.37f * hz / 1000.0f + 1.0f);
+        const float next = juce::jmin (nyquist, hz + erb);
+        ErbBand band;
+        band.centreHz = 0.5f * (hz + next);
+        band.firstBin = juce::jlimit (0, numBins, (int) std::floor (hz / binHz));
+        band.lastBin = juce::jlimit (band.firstBin, numBins, (int) std::ceil (next / binHz));
+        if (band.lastBin >= band.firstBin)
+            erbBands.push_back (band);
+        hz = next;
+        if (erb < binHz)
+            hz += binHz; // never stall when the ERB is narrower than one bin
+    }
+
+    binBand.assign ((size_t) numBins + 1, 0);
+    int band = 0;
+    for (int bin = 0; bin <= numBins && ! erbBands.empty(); ++bin)
+    {
+        const float f = (float) bin * binHz;
+        while (band + 1 < (int) erbBands.size()
+               && std::abs (erbBands[(size_t) band + 1].centreHz - f) < std::abs (erbBands[(size_t) band].centreHz - f))
+            ++band;
+        binBand[(size_t) bin] = band;
+    }
 }
 
 void NewProjectAudioProcessor::resetDynamicsToUnity() noexcept
@@ -227,8 +310,16 @@ void NewProjectAudioProcessor::resetDynamicsToUnity() noexcept
     {
         std::fill (ch.boostGain.begin(), ch.boostGain.end(), 1.0f);
         std::fill (ch.grGain.begin(), ch.grGain.end(), 1.0f);
+        std::fill (ch.boostEnv.begin(), ch.boostEnv.end(), 0.0f);
+        std::fill (ch.grEnv.begin(), ch.grEnv.end(), 0.0f);
         std::fill (ch.boostDelayHops.begin(), ch.boostDelayHops.end(), -1);
         std::fill (ch.grDelayHops.begin(), ch.grDelayHops.end(), -1);
+        std::fill (ch.bandBoost.begin(), ch.bandBoost.end(), 1.0f);
+        std::fill (ch.bandGr.begin(), ch.bandGr.end(), 1.0f);
+        std::fill (ch.bandBoostEnv.begin(), ch.bandBoostEnv.end(), 0.0f);
+        std::fill (ch.bandGrEnv.begin(), ch.bandGrEnv.end(), 0.0f);
+        std::fill (ch.bandBoostDelay.begin(), ch.bandBoostDelay.end(), -1);
+        std::fill (ch.bandGrDelay.begin(), ch.bandGrDelay.end(), -1);
     }
 
     meterBoostDb.store (0.0f, std::memory_order_relaxed);
@@ -347,6 +438,7 @@ void NewProjectAudioProcessor::configureTransform (int order)
     setLatencySamples (fftSize);
     if (latencyParam != nullptr && juce::roundToInt (latencyParam->get()) != fftSize)
         latencyParam->setValueNotifyingHost (latencyParam->convertTo0to1 ((float) fftSize));
+    rebuildErbBands();
 }
 
 void NewProjectAudioProcessor::resetChannel (ChannelState& ch)
@@ -361,8 +453,22 @@ void NewProjectAudioProcessor::resetChannel (ChannelState& ch)
     ch.scFftData.assign ((size_t) fftSize * 2, 0.0f);
     ch.boostGain.assign ((size_t) numBins, 1.0f);
     ch.grGain.assign ((size_t) numBins, 1.0f);
+    ch.boostEnv.assign ((size_t) numBins, 0.0f);
+    ch.grEnv.assign ((size_t) numBins, 0.0f);
     ch.boostDelayHops.assign ((size_t) numBins, -1);
     ch.grDelayHops.assign ((size_t) numBins, -1);
+    ch.binMag.assign ((size_t) numBins, 0.0f);
+    ch.detectMag.assign ((size_t) numBins, 0.0f);
+    ch.scDetectMag.assign ((size_t) numBins, 0.0f);
+    ch.regions.prepare (fftSize);
+    ch.scRegions.prepare (fftSize);
+    const size_t nBands = erbBands.size();
+    ch.bandBoost.assign (nBands, 1.0f);
+    ch.bandGr.assign (nBands, 1.0f);
+    ch.bandBoostEnv.assign (nBands, 0.0f);
+    ch.bandGrEnv.assign (nBands, 0.0f);
+    ch.bandBoostDelay.assign (nBands, -1);
+    ch.bandGrDelay.assign (nBands, -1);
     ch.dryDelay.assign ((size_t) fftSize, 0.0f);
     ch.window.resize ((size_t) fftSize);
 
@@ -414,6 +520,7 @@ void NewProjectAudioProcessor::applyFftSizeFromParameter (bool forceRebuild)
         resetChannel (ch);
 
     inPower = wetPower = 1.0e-8f;
+    agGain = 1.0f;
 }
 
 void NewProjectAudioProcessor::applyFftSizeFromParameterLocked (bool forceRebuild)
@@ -443,7 +550,9 @@ void NewProjectAudioProcessor::prepareToPlay (double sampleRate, int samplesPerB
 {
     currentSampleRate = sampleRate;
     preparedBlockSize = samplesPerBlock;
-    agCoeff = 1.0f - std::exp (-1.0f / (0.03f * (float) juce::jmax (1.0, currentSampleRate)));
+    // Longer integration and a smoothed gain keep bass ripple out of Auto Gain.
+    agCoeff = 1.0f - std::exp (-1.0f / (0.1f * (float) juce::jmax (1.0, currentSampleRate)));
+    agGainCoeff = 1.0f - std::exp (-1.0f / (0.05f * (float) juce::jmax (1.0, currentSampleRate)));
     inPower = wetPower = 1.0e-8f;
 
     // Always keep stereo channel state available — nested hosts (Plugplugin / Insert)
@@ -547,39 +656,64 @@ void NewProjectAudioProcessor::processHop (ChannelState& ch,
     const float noiseFloorLin = juce::Decibels::decibelsToGain (kBoostNoiseFloorDb)
                                 * kSpectralFullScale;
 
-    // First pass: peak spectral mag for this hop (for meter gating).
-    float frameMagPeak = kEps;
-    auto binMag = [&] (float re, float im) -> float
-    {
-        return std::sqrt (re * re + im * im) * (kMagRefFftSize / (float) fftSize) + kEps;
-    };
+    const float magScale = kMagRefFftSize / (float) fftSize;
+    const float tonalityCoeff = timeMsToCoeff (30.0f, (float) hopSize / (float) juce::jmax (1.0, currentSampleRate));
+    ch.regions.analyse (ch.fftData.data(), tonalityCoeff);
+    if (needSc)
+        ch.scRegions.analyse (ch.scFftData.data(), tonalityCoeff);
 
+    const int* owner = ch.regions.owner.data();
+    float frameMagPeak = kEps;
+    for (int bin = 0; bin <= numBins; ++bin)
     {
-        frameMagPeak = juce::jmax (frameMagPeak, binMag (ch.fftData[0], 0.0f));
-        frameMagPeak = juce::jmax (frameMagPeak, binMag (ch.fftData[1], 0.0f));
-        for (int bin = 1; bin < numBins; ++bin)
-        {
-            const int reIndex = 2 * bin;
-            frameMagPeak = juce::jmax (frameMagPeak,
-                                       binMag (ch.fftData[(size_t) reIndex],
-                                               ch.fftData[(size_t) (reIndex + 1)]));
-        }
+        const size_t k = (size_t) bin;
+        ch.binMag[k] = ch.regions.mag[k] * magScale + kEps;
+        ch.detectMag[k] = ch.regions.level[k] * magScale + kEps;
+        ch.scDetectMag[k] = needSc ? ch.scRegions.level[k] * magScale + kEps : 0.0f;
+        frameMagPeak = juce::jmax (frameMagPeak, ch.binMag[k]);
     }
+
+    const float binHz = (float) currentSampleRate / (float) juce::jmax (1, fftSize);
+    // A tone sitting on a band edge belongs to the band that starts there.
+    auto ownerTess = [&] (int p) { return tessituraIndex ((ch.regions.peakPos[(size_t) p] + 0.05f) * binHz); };
 
     // Ignore FFT leakage when reporting BOOST — only meter bins near the hop peak
     // (≈ main lobe). Otherwise side-bins below Boost Thresh peg the meter forever.
     const float meterFloorLin = juce::jmax (noiseFloorLin, frameMagPeak * 0.25f); // ~-12 dB re peak
 
-    auto processBin = [&] (int magIndex, float& re, float& im, float scMag, int binIndex)
+    auto updateStage = [&] (float& gain, int& delay, float target, bool wants,
+                            int attackDelay, float speedCoeff, float relCoeff, float idle)
     {
-        const float mag = binMag (re, im);
-        const float hz = (float) binIndex * (float) currentSampleRate / (float) juce::jmax (1, fftSize);
-        const int tess = tessituraIndex (hz);
+        if (! wants)
+        {
+            delay = -1;
+            gain += relCoeff * (idle - gain);
+        }
+        else
+        {
+            if (delay < 0)
+                delay = attackDelay;
+            if (delay > 0)
+                --delay;
+            else
+                gain += speedCoeff * (target - gain);
+        }
+        if (std::abs (gain - idle) < 1.0e-4f)
+            gain = idle;
+    };
+
+    auto processBin = [&] (int magIndex)
+    {
+        const float mag = ch.detectMag[(size_t) magIndex];
+        const float scMag = ch.scDetectMag[(size_t) magIndex];
+        const int tess = ownerTess (magIndex);
         const bool allowExp  = hp.tessExpOn[tess];
         const bool allowComp = hp.tessCompOn[tess];
 
         float& b = ch.boostGain[(size_t) magIndex];
         float& g = ch.grGain[(size_t) magIndex];
+        float& bEnv = ch.boostEnv[(size_t) magIndex];
+        float& gEnv = ch.grEnv[(size_t) magIndex];
         int& bDelay = ch.boostDelayHops[(size_t) magIndex];
         int& gDelay = ch.grDelayHops[(size_t) magIndex];
 
@@ -588,23 +722,20 @@ void NewProjectAudioProcessor::processHop (ChannelState& ch,
         {
             b = 1.0f;
             g = 1.0f;
+            bEnv = 0.0f;
+            gEnv = 0.0f;
             bDelay = -1;
             gDelay = -1;
-            if (captureSpectrum && binIndex >= 0 && binIndex < (int) specMag.size())
-            {
-                specMag[(size_t) binIndex] = juce::Decibels::gainToDecibels (mag / kSpectralFullScale, -120.0f);
-                specGr[(size_t) binIndex] = 0.0f;
-                specBoost[(size_t) binIndex] = 0.0f;
-            }
-            re *= hp.makeupLin;
-            im *= hp.makeupLin;
             return;
         }
 
-        //------------------------------------------------------------------
-        // STAGE 1 — BOOST (input or sidechain magnitude; Comp params ignored here)
-        // Attack = wait N hops before moving; Speed = rate once engaged.
-        //------------------------------------------------------------------
+        // Detector: fast rise, release follows the stage Release. Gain ballistics stay separate.
+        const float boostRaw = hp.useBoostSc ? scMag : mag;
+        if (boostForceUnity)
+            bEnv = 0.0f;
+        else
+            bEnv = followEnvelope (bEnv, boostRaw, hp.boostDetAtk, hp.boostDetRel);
+
         if (! allowExp)
         {
             b = 1.0f;
@@ -612,45 +743,20 @@ void NewProjectAudioProcessor::processHop (ChannelState& ch,
         }
         else
         {
-            const float boostDetect = hp.useBoostSc ? scMag : mag;
-
             float boostTarget = 1.0f;
             if (! boostForceUnity)
                 boostTarget = juce::jlimit (1.0f, kGainCeil,
-                                            boostTargetGain (boostDetect, hp.boostThreshLin, hp.boostRatio));
-
-            const bool boostWants = boostTarget > 1.001f;
-
-            if (! boostWants)
-            {
-                bDelay = -1;
-                b += hp.boostRelCoeff * (1.0f - b);
-            }
-            else
-            {
-                if (bDelay < 0)
-                    bDelay = hp.boostAttackDelayHops;
-
-                if (bDelay > 0)
-                    --bDelay;
-                else
-                    b += hp.boostSpeedCoeff * (boostTarget - b);
-            }
-
-            if (std::abs (b - 1.0f) < 1.0e-4f) b = 1.0f;
-
-            if (b > 1.001f && mag >= meterFloorLin)
-            {
-                const float boostDb = juce::Decibels::gainToDecibels (b, 0.0f);
-                hopBoostDb = juce::jmax (hopBoostDb, boostDb);
-                tessBoostAccum[(size_t) tess] = juce::jmax (tessBoostAccum[(size_t) tess], boostDb);
-            }
+                                            boostTargetGain (bEnv, hp.boostThreshLin, hp.boostRatio, hp.boostKneeDb));
+            updateStage (b, bDelay, boostTarget, boostTarget > 1.001f,
+                         hp.boostAttackDelayHops, hp.boostSpeedCoeff, hp.boostRelCoeff, 1.0f);
         }
 
-        //------------------------------------------------------------------
-        // STAGE 2 — COMP (detects AFTER boost — true serial signal flow,
-        // or directly from the sidechain spectrum)
-        //------------------------------------------------------------------
+        const float compRaw = hp.useCompSc ? scMag : mag * b;
+        if (compForceUnity)
+            gEnv = 0.0f;
+        else
+            gEnv = followEnvelope (gEnv, compRaw, hp.compDetAtk, hp.compDetRel);
+
         if (! allowComp)
         {
             g = 1.0f;
@@ -658,82 +764,171 @@ void NewProjectAudioProcessor::processHop (ChannelState& ch,
         }
         else
         {
-            const float compDetect = hp.useCompSc ? scMag : mag * b;
-
             float grTarget = 1.0f;
             if (! compForceUnity)
                 grTarget = juce::jlimit (kGainFloor, 1.0f,
-                                         grTargetGain (compDetect, hp.compThreshLin, hp.compRatio));
+                                         grTargetGain (gEnv, hp.compThreshLin, hp.compRatio, hp.compKneeDb));
+            updateStage (g, gDelay, grTarget, grTarget < 0.999f,
+                         hp.compAttackDelayHops, hp.compSpeedCoeff, hp.compRelCoeff, 1.0f);
+        }
+    };
 
-            const bool grWants = grTarget < 0.999f;
+    // One detector and one gain per spectral region. The whole region keeps
+    // the same state, so a peak that drifts by a bin continues smoothly.
+    for (int start = 0; start <= numBins;)
+    {
+        const int p = owner[start];
+        processBin (p);
+        int end = start;
+        while (end < numBins && owner[end + 1] == p)
+            ++end;
+        const size_t o = (size_t) p;
+        for (int bin = start; bin <= end; ++bin)
+        {
+            const size_t k = (size_t) bin;
+            ch.boostGain[k] = ch.boostGain[o];
+            ch.grGain[k] = ch.grGain[o];
+            ch.boostEnv[k] = ch.boostEnv[o];
+            ch.grEnv[k] = ch.grEnv[o];
+            ch.boostDelayHops[k] = ch.boostDelayHops[o];
+            ch.grDelayHops[k] = ch.grDelayHops[o];
+        }
+        start = end + 1;
+    }
 
-            if (! grWants)
+    if (hp.auditory && ! erbBands.empty()
+        && ch.bandBoost.size() == erbBands.size())
+    {
+        size_t nextPeak = 0;
+        for (size_t bandIndex = 0; bandIndex < erbBands.size(); ++bandIndex)
+        {
+            const auto& band = erbBands[bandIndex];
+            // Peak bin in the auditory band, so a sine keeps the same
+            // threshold relationship as the bin-by-bin mode.
+            float level = kEps;
+            float scLevel = kEps;
+            for (int bin = band.firstBin; bin <= band.lastBin; ++bin)
             {
+                level = juce::jmax (level, ch.detectMag[(size_t) bin]);
+                scLevel = juce::jmax (scLevel, ch.scDetectMag[(size_t) bin]);
+            }
+            for (; nextPeak < ch.regions.peaks.size(); ++nextPeak)
+            {
+                const size_t p = (size_t) ch.regions.peaks[nextPeak];
+                if (binBand[p] > (int) bandIndex)
+                    break;
+                level = juce::jmax (level, ch.detectMag[p]);
+                scLevel = juce::jmax (scLevel, ch.scDetectMag[p]);
+            }
+            const int tess = tessituraIndex (band.centreHz);
+            const bool allowExp = hp.tessExpOn[tess];
+            const bool allowComp = hp.tessCompOn[tess];
+
+            float& b = ch.bandBoost[bandIndex];
+            float& g = ch.bandGr[bandIndex];
+            float& bEnv = ch.bandBoostEnv[bandIndex];
+            float& gEnv = ch.bandGrEnv[bandIndex];
+            int& bDelay = ch.bandBoostDelay[bandIndex];
+            int& gDelay = ch.bandGrDelay[bandIndex];
+
+            if (! allowExp && ! allowComp)
+            {
+                b = 1.0f;
+                g = 1.0f;
+                bEnv = 0.0f;
+                gEnv = 0.0f;
+                bDelay = -1;
                 gDelay = -1;
-                g += hp.compRelCoeff * (1.0f - g);
+                continue;
+            }
+
+            const float boostRaw = hp.useBoostSc ? scLevel : level;
+            if (boostForceUnity)
+                bEnv = 0.0f;
+            else
+                bEnv = followEnvelope (bEnv, boostRaw, hp.boostDetAtk, hp.boostDetRel);
+
+            if (! allowExp)
+            {
+                b = 1.0f;
+                bDelay = -1;
             }
             else
             {
-                if (gDelay < 0)
-                    gDelay = hp.compAttackDelayHops;
-
-                if (gDelay > 0)
-                    --gDelay;
-                else
-                    g += hp.compSpeedCoeff * (grTarget - g);
+                float boostTarget = 1.0f;
+                if (! boostForceUnity)
+                    boostTarget = juce::jlimit (1.0f, kGainCeil,
+                                                boostTargetGain (bEnv, hp.boostThreshLin, hp.boostRatio, hp.boostKneeDb));
+                updateStage (b, bDelay, boostTarget, boostTarget > 1.001f,
+                             hp.boostAttackDelayHops, hp.boostSpeedCoeff, hp.boostRelCoeff, 1.0f);
             }
 
-            if (std::abs (g - 1.0f) < 1.0e-4f) g = 1.0f;
+            const float compRaw = hp.useCompSc ? scLevel : level * b;
+            if (compForceUnity)
+                gEnv = 0.0f;
+            else
+                gEnv = followEnvelope (gEnv, compRaw, hp.compDetAtk, hp.compDetRel);
 
-            if (g < 0.999f)
+            if (! allowComp)
             {
-                const float grDb = -juce::Decibels::gainToDecibels (g, -80.0f);
-                hopGrDb = juce::jmax (hopGrDb, grDb);
-                tessAccum[(size_t) tess] = juce::jmax (tessAccum[(size_t) tess], grDb);
+                g = 1.0f;
+                gDelay = -1;
+            }
+            else
+            {
+                float grTarget = 1.0f;
+                if (! compForceUnity)
+                    grTarget = juce::jlimit (kGainFloor, 1.0f,
+                                             grTargetGain (gEnv, hp.compThreshLin, hp.compRatio, hp.compKneeDb));
+                updateStage (g, gDelay, grTarget, grTarget < 0.999f,
+                             hp.compAttackDelayHops, hp.compSpeedCoeff, hp.compRelCoeff, 1.0f);
             }
         }
 
-        if (captureSpectrum && binIndex >= 0 && binIndex < (int) specMag.size())
+        for (int bin = 0; bin <= numBins; ++bin)
         {
-            specMag[(size_t) binIndex] = juce::Decibels::gainToDecibels (mag / kSpectralFullScale, -120.0f);
-            specGr[(size_t) binIndex] = g < 0.999f ? -juce::Decibels::gainToDecibels (g, -80.0f) : 0.0f;
-            specBoost[(size_t) binIndex] = (b > 1.001f && mag >= meterFloorLin)
-                                             ? juce::Decibels::gainToDecibels (b, 0.0f) : 0.0f;
+            const int p = owner[bin];
+            const size_t bandIndex = (size_t) binBand[(size_t) p];
+            const int tess = ownerTess (p);
+            ch.boostGain[(size_t) bin] = hp.tessExpOn[tess] ? ch.bandBoost[bandIndex] : 1.0f;
+            ch.grGain[(size_t) bin] = hp.tessCompOn[tess] ? ch.bandGr[bandIndex] : 1.0f;
+        }
+    }
+
+    for (int bin = 0; bin <= numBins; ++bin)
+    {
+        const size_t k = (size_t) bin;
+        const float mag = ch.binMag[k];
+        const float b = ch.boostGain[k];
+        const float g = ch.grGain[k];
+        const int tess = ownerTess (owner[bin]);
+
+        if (b > 1.001f && mag >= meterFloorLin)
+        {
+            const float boostDb = juce::Decibels::gainToDecibels (b, 0.0f);
+            hopBoostDb = juce::jmax (hopBoostDb, boostDb);
+            tessBoostAccum[(size_t) tess] = juce::jmax (tessBoostAccum[(size_t) tess], boostDb);
+        }
+        if (g < 0.999f)
+        {
+            const float grDb = -juce::Decibels::gainToDecibels (g, -80.0f);
+            hopGrDb = juce::jmax (hopGrDb, grDb);
+            tessAccum[(size_t) tess] = juce::jmax (tessAccum[(size_t) tess], grDb);
         }
 
-        // Apply Stage 1 then Stage 2, then Makeup (still wet-only; Mix is Stage 3).
+        if (captureSpectrum && k < specMag.size())
+        {
+            specMag[k] = juce::Decibels::gainToDecibels (mag / kSpectralFullScale, -120.0f);
+            // Show the reduction on the partial itself, not across its leakage.
+            const bool onPartial = mag >= 0.1f * ch.binMag[(size_t) owner[bin]];
+            specGr[k] = (g < 0.999f && onPartial) ? -juce::Decibels::gainToDecibels (g, -80.0f) : 0.0f;
+            specBoost[k] = (b > 1.001f && mag >= meterFloorLin)
+                             ? juce::Decibels::gainToDecibels (b, 0.0f) : 0.0f;
+        }
+
         const float gain = b * g * hp.makeupLin;
-        re *= gain;
-        im *= gain;
-    };
-
-    auto scBinMag = [&] (int reIndex, bool realOnly) -> float
-    {
-        if (! needSc)
-            return 0.0f;
-        return binMag (ch.scFftData[(size_t) reIndex],
-                       realOnly ? 0.0f : ch.scFftData[(size_t) (reIndex + 1)]);
-    };
-
-    {
-        float re = ch.fftData[0], im = 0.0f;
-        processBin (0, re, im, scBinMag (0, true), 0);
-        ch.fftData[0] = re;
-    }
-    {
-        float re = ch.fftData[1], im = 0.0f;
-        processBin (numBins, re, im, scBinMag (1, true), numBins);
-        ch.fftData[1] = re;
-    }
-
-    for (int bin = 1; bin < numBins; ++bin)
-    {
-        const int reIndex = 2 * bin;
-        float re = ch.fftData[(size_t) reIndex];
-        float im = ch.fftData[(size_t) (reIndex + 1)];
-        processBin (bin, re, im, scBinMag (reIndex, false), bin);
-        ch.fftData[(size_t) reIndex]       = re;
-        ch.fftData[(size_t) (reIndex + 1)] = im;
+        ch.fftData[2 * k] *= gain;
+        ch.fftData[2 * k + 1] *= gain;
     }
 
     fft->performRealOnlyInverseTransform (ch.fftData.data());
@@ -811,21 +1006,31 @@ void NewProjectAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     const bool  autoGain = apvts.getRawParameterValue ("autoGain")->load() > 0.5f;
 
     const float hopSeconds = (float) hopSize / (float) juce::jmax (1.0, currentSampleRate);
+    constexpr float kDetectorAttackMs = 3.0f;
+    const float boostKneeDb = apvts.getRawParameterValue ("expknee")->load();
+    const float compKneeDb  = apvts.getRawParameterValue ("compknee")->load();
 
     HopParams hp;
-    hp.boostThreshLin       = juce::Decibels::decibelsToGain (boostThreshDb) * kSpectralFullScale;
+    hp.boostThreshLin       = std::pow (10.0f, boostThreshDb * 0.05f) * kSpectralFullScale;
     hp.boostRatio           = boostRatio;
     hp.boostAttackDelayHops = attackMsToDelayHops (boostAtkMs, hopSeconds);
     hp.boostSpeedCoeff      = speedToEngageCoeff (boostSpeed, hopSeconds);
     hp.boostRelCoeff        = timeMsToCoeff (boostRelMs, hopSeconds);
+    hp.boostKneeDb          = boostKneeDb;
+    hp.boostDetAtk          = timeMsToCoeff (kDetectorAttackMs, hopSeconds);
+    hp.boostDetRel          = timeMsToCoeff (boostRelMs, hopSeconds);
 
     hp.compThreshLin        = juce::Decibels::decibelsToGain (compThreshDb) * kSpectralFullScale;
     hp.compRatio            = compRatio;
     hp.compAttackDelayHops  = attackMsToDelayHops (compAtkMs, hopSeconds);
     hp.compSpeedCoeff       = speedToEngageCoeff (compSpeed, hopSeconds);
     hp.compRelCoeff         = timeMsToCoeff (compRelMs, hopSeconds);
+    hp.compKneeDb           = compKneeDb;
+    hp.compDetAtk           = timeMsToCoeff (kDetectorAttackMs, hopSeconds);
+    hp.compDetRel           = timeMsToCoeff (compRelMs, hopSeconds);
 
     hp.makeupLin            = juce::Decibels::decibelsToGain (mkDb);
+    hp.auditory             = apvts.getRawParameterValue ("bands")->load() > 0.5f;
 
     const int numCh = juce::jmin (bufCh,
                                   juce::jmax (numIn, 1),
@@ -944,11 +1149,15 @@ void NewProjectAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
             if (inPower > 1.0e-8f || wetPower > 1.0e-8f)
                 g = std::sqrt (inPower / juce::jmax (wetPower, 1.0e-12f));
             g = juce::jlimit (0.03f, 30.0f, g);
+            agGain += agGainCoeff * (g - agGain);
             for (int ch = 0; ch < linkedCh; ++ch)
-                wetS[ch] *= g;
+                wetS[ch] *= agGain;
         }
         else
+        {
             inPower = wetPower = 1.0e-8f;
+            agGain = 1.0f;
+        }
 
         for (int channel = 0; channel < linkedCh; ++channel)
         {

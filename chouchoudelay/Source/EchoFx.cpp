@@ -39,6 +39,7 @@ void TapGateEngine::resetChannel (ChannelState& ch)
     ch.outFifo.assign ((size_t) hopSize, 0.0f);
     ch.fftData.assign ((size_t) fftSize * 2, 0.0f);
     ch.smoothedMag.assign ((size_t) (fftSize / 2 + 1), 0.0f);
+    ch.regions.prepare (fftSize);
     ch.dryDelay.assign ((size_t) fftSize, 0.0f);
     ch.window.resize ((size_t) fftSize);
     for (int i = 0; i < fftSize; ++i)
@@ -50,8 +51,10 @@ void TapGateEngine::resetChannel (ChannelState& ch)
 void TapGateEngine::prepare (double sr, int order, int numChannels)
 {
     sampleRate = sr > 0.0 ? sr : 48000.0;
-    agCoeff = 1.0f - std::exp (-1.0f / (0.03f * (float) juce::jmax (1.0, sampleRate)));
+    agCoeff = 1.0f - std::exp (-1.0f / (0.10f * (float) juce::jmax (1.0, sampleRate)));
+    agGainCoeff = 1.0f - std::exp (-1.0f / (0.05f * (float) juce::jmax (1.0, sampleRate)));
     inPower = wetPower = 1.0e-8f;
+    agGain = 1.0f;
     configureTransform (order);
     channels.resize ((size_t) juce::jmax (1, numChannels));
     for (auto& ch : channels)
@@ -61,6 +64,7 @@ void TapGateEngine::prepare (double sr, int order, int numChannels)
 void TapGateEngine::reset()
 {
     inPower = wetPower = 1.0e-8f;
+    agGain = 1.0f;
     for (auto& ch : channels)
         resetChannel (ch);
 }
@@ -86,39 +90,31 @@ void TapGateEngine::processHop (ChannelState& ch, float amount, float thresholdL
     std::fill (ch.fftData.begin() + fftSize, ch.fftData.end(), 0.0f);
     fft->performRealOnlyForwardTransform (ch.fftData.data(), true);
 
-    const int numBins = fftSize / 2;
-    auto gateBin = [&] (int magIndex, float& re, float& im)
+    const int last = fftSize / 2;
+    const float hopSeconds = (float) hopSize / (float) juce::jmax (1.0, sampleRate);
+    ch.regions.analyse (ch.fftData.data(), gateTimeMsToCoeff (30.0f, hopSeconds));
+
+    for (int bin = 0; bin <= last; ++bin)
     {
-        const float mag = std::sqrt (re * re + im * im);
-        float& env = ch.smoothedMag[(size_t) magIndex];
+        const int owner = ch.regions.owner[(size_t) bin];
+        if (owner != bin)
+            continue;
+        const float mag = ch.regions.level[(size_t) bin];
+        float& env = ch.smoothedMag[(size_t) bin];
         env += (mag > env ? attackCoeff : releaseCoeff) * (mag - env);
-        const float relative = env / (thresholdLin + kEps);
+    }
+
+    for (int bin = 0; bin <= last; ++bin)
+    {
+        const int owner = ch.regions.owner[(size_t) bin];
+        const int magIndex = owner >= 0 ? owner : bin;
+        const float relative = ch.smoothedMag[(size_t) magIndex] / (thresholdLin + kEps);
         float gain = juce::jmin (std::pow (juce::jmax (relative, kEps), amount), 1.0f);
         gain = juce::jlimit (kGainFloor, kGainCeil, gain);
         gain = (1.0f - mix) + mix * gain;
         gain *= makeupLin;
-        re *= gain;
-        im *= gain;
-    };
-
-    {
-        float re = ch.fftData[0], im = 0.0f;
-        gateBin (0, re, im);
-        ch.fftData[0] = re;
-    }
-    {
-        float re = ch.fftData[1], im = 0.0f;
-        gateBin (numBins, re, im);
-        ch.fftData[1] = re;
-    }
-    for (int bin = 1; bin < numBins; ++bin)
-    {
-        const int reIndex = 2 * bin;
-        float re = ch.fftData[(size_t) reIndex];
-        float im = ch.fftData[(size_t) (reIndex + 1)];
-        gateBin (bin, re, im);
-        ch.fftData[(size_t) reIndex] = re;
-        ch.fftData[(size_t) (reIndex + 1)] = im;
+        ch.fftData[(size_t) (2 * bin)] *= gain;
+        ch.fftData[(size_t) (2 * bin + 1)] *= gain;
     }
 
     fft->performRealOnlyInverseTransform (ch.fftData.data());
@@ -139,7 +135,9 @@ void TapGateEngine::process (juce::AudioBuffer<float>& buffer, const GateParams&
     if (channels.empty() || buffer.getNumSamples() == 0)
         return;
 
-    const float thresholdLin = juce::Decibels::decibelsToGain (params.thresholdDb) * kSpectralFullScale;
+    // A 0 dBFS sine peaks at fftSize/4 through the Hann window. Delay gates run at 512,
+    // where the old fixed scale of 512 put the threshold 12 dB too high.
+    const float thresholdLin = std::pow (10.0f, params.thresholdDb * 0.05f) * (0.25f * (float) fftSize);
     const float makeupLin = juce::Decibels::decibelsToGain (params.makeupDb);
     const float hopSeconds = (float) hopSize / (float) juce::jmax (1.0, sampleRate);
     const float attackCoeff = gateTimeMsToCoeff (params.attackMs, hopSeconds);
@@ -191,6 +189,12 @@ void TapGateEngine::process (juce::AudioBuffer<float>& buffer, const GateParams&
             wetPower += agCoeff * (wp * inv - wetPower);
             g = std::sqrt (juce::jmax (inPower, 1.0e-12f) / juce::jmax (wetPower, 1.0e-12f));
             g = juce::jlimit (0.03f, 30.0f, g);
+            agGain += agGainCoeff * (g - agGain);
+            g = agGain;
+        }
+        else
+        {
+            agGain = 1.0f;
         }
 
         for (int c = 0; c < linkedCh; ++c)
@@ -265,6 +269,7 @@ void TapCompEngine::resetChannel (ChannelState& ch)
     ch.grGain.assign ((size_t) bins, 1.0f);
     ch.boostDelayHops.assign ((size_t) bins, -1);
     ch.grDelayHops.assign ((size_t) bins, -1);
+    ch.regions.prepare (fftSize);
     ch.dryDelay.assign ((size_t) fftSize, 0.0f);
     for (int i = 0; i < fftSize; ++i)
         ch.window[(size_t) i] = 0.5f * (1.0f - std::cos (juce::MathConstants<float>::twoPi
@@ -275,8 +280,10 @@ void TapCompEngine::resetChannel (ChannelState& ch)
 void TapCompEngine::prepare (double sr, int order, int numChannels)
 {
     sampleRate = sr > 0.0 ? sr : 48000.0;
-    agCoeff = 1.0f - std::exp (-1.0f / (0.03f * (float) juce::jmax (1.0, sampleRate)));
+    agCoeff = 1.0f - std::exp (-1.0f / (0.10f * (float) juce::jmax (1.0, sampleRate)));
+    agGainCoeff = 1.0f - std::exp (-1.0f / (0.05f * (float) juce::jmax (1.0, sampleRate)));
     inPower = wetPower = 1.0e-8f;
+    agGain = 1.0f;
     configureTransform (order);
     channels.resize ((size_t) juce::jmax (1, numChannels));
     for (auto& ch : channels)
@@ -286,6 +293,7 @@ void TapCompEngine::prepare (double sr, int order, int numChannels)
 void TapCompEngine::reset()
 {
     inPower = wetPower = 1.0e-8f;
+    agGain = 1.0f;
     for (auto& ch : channels)
         resetChannel (ch);
 }
@@ -315,15 +323,13 @@ void TapCompEngine::processHop (ChannelState& ch, const HopParams& hp)
     std::fill (ch.fftData.begin() + fftSize, ch.fftData.end(), 0.0f);
     fft->performRealOnlyForwardTransform (ch.fftData.data(), true);
 
-    const int numBins = fftSize / 2;
-    auto binMag = [&] (float re, float im) -> float
-    {
-        return std::sqrt (re * re + im * im) * (kMagRefFftSize / (float) fftSize) + kEps;
-    };
+    const int last = fftSize / 2;
+    const float hopSeconds = (float) hopSize / (float) juce::jmax (1.0, sampleRate);
+    ch.regions.analyse (ch.fftData.data(), timeMsToCoeff (30.0f, hopSeconds));
+    const float magScale = kMagRefFftSize / (float) fftSize;
 
-    auto processBin = [&] (int magIndex, float& re, float& im)
+    auto processBin = [&] (int magIndex, float mag)
     {
-        const float mag = binMag (re, im);
         float& b = ch.boostGain[(size_t) magIndex];
         float& g = ch.grGain[(size_t) magIndex];
         int& bDelay = ch.boostDelayHops[(size_t) magIndex];
@@ -370,30 +376,19 @@ void TapCompEngine::processHop (ChannelState& ch, const HopParams& hp)
         }
         if (std::abs (g - 1.0f) < 1.0e-4f)
             g = 1.0f;
-
-        const float gain = b * g * hp.makeupLin;
-        re *= gain;
-        im *= gain;
     };
 
+    for (int bin = 0; bin <= last; ++bin)
+        if (ch.regions.owner[(size_t) bin] == bin)
+            processBin (bin, ch.regions.level[(size_t) bin] * magScale + kEps);
+
+    for (int bin = 0; bin <= last; ++bin)
     {
-        float re = ch.fftData[0], im = 0.0f;
-        processBin (0, re, im);
-        ch.fftData[0] = re;
-    }
-    {
-        float re = ch.fftData[1], im = 0.0f;
-        processBin (numBins, re, im);
-        ch.fftData[1] = re;
-    }
-    for (int bin = 1; bin < numBins; ++bin)
-    {
-        const int reIndex = 2 * bin;
-        float re = ch.fftData[(size_t) reIndex];
-        float im = ch.fftData[(size_t) (reIndex + 1)];
-        processBin (bin, re, im);
-        ch.fftData[(size_t) reIndex] = re;
-        ch.fftData[(size_t) (reIndex + 1)] = im;
+        const int owner = ch.regions.owner[(size_t) bin];
+        const int magIndex = owner >= 0 ? owner : bin;
+        const float gain = ch.boostGain[(size_t) magIndex] * ch.grGain[(size_t) magIndex] * hp.makeupLin;
+        ch.fftData[(size_t) (2 * bin)] *= gain;
+        ch.fftData[(size_t) (2 * bin + 1)] *= gain;
     }
 
     fft->performRealOnlyInverseTransform (ch.fftData.data());
@@ -474,6 +469,12 @@ void TapCompEngine::process (juce::AudioBuffer<float>& buffer, const CompParams&
             wetPower += agCoeff * (wp * inv - wetPower);
             g = std::sqrt (juce::jmax (inPower, 1.0e-12f) / juce::jmax (wetPower, 1.0e-12f));
             g = juce::jlimit (0.03f, 30.0f, g);
+            agGain += agGainCoeff * (g - agGain);
+            g = agGain;
+        }
+        else
+        {
+            agGain = 1.0f;
         }
 
         for (int c = 0; c < linkedCh; ++c)

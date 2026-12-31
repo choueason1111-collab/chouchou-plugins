@@ -56,6 +56,9 @@ namespace
         setParam (p, "lowthresh", -50.0f);
         setParam (p, "highthresh", -18.0f);
         setParam (p, "fftsize", 2.0f); // 2048
+        setParam (p, "expknee", 0.0f);
+        setParam (p, "compknee", 0.0f);
+        setParam (p, "bands", 0.0f);
     }
 
     float rmsOf (const juce::AudioBuffer<float>& buf)
@@ -865,6 +868,79 @@ int main()
                     + " boost0=" + juce::String (proc.getTessituraBoostDb (0), 1).toStdString());
 
         procHi.releaseResources();
+    }
+
+    //--------------------------------------------------------------------------
+    std::cout << "\n[L] Smoothed gain keeps a compressed sine sinusoidal\n";
+    {
+        expect (proc.getAPVTS().getParameter ("expknee") != nullptr
+                    && proc.getAPVTS().getParameter ("compknee") != nullptr
+                    && proc.getAPVTS().getParameter ("bands") != nullptr,
+                "Knee and auditory-band parameters exist");
+
+        for (int i = 0; i < NewProjectAudioProcessor::kTessituras; ++i)
+        {
+            setParam (proc, ("tessExp" + std::to_string (i)).c_str(), 1.0f);
+            setParam (proc, ("tessComp" + std::to_string (i)).c_str(), 1.0f);
+        }
+
+        setDefaultsForIsolation (proc);
+        setParam (proc, "upratio", 1.0f);
+        setParam (proc, "downratio", 8.0f);
+        setParam (proc, "highthresh", -18.0f);
+        setParam (proc, "gratk", 0.0f);
+        setParam (proc, "grrel", 0.0f);
+        setParam (proc, "compknee", 0.0f);
+        proc.reset();
+
+        const float loudAmp = juce::Decibels::decibelsToGain (-6.0f);
+        (void) steadyPeak (proc, buf, sr, 1000.0f, loudAmp, 96);
+
+        auto goertzel = [] (const juce::AudioBuffer<float>& audio, double sampleRate, float hz) -> float
+        {
+            const int n = audio.getNumSamples();
+            const float w = (float) (juce::MathConstants<double>::twoPi * (double) hz / sampleRate);
+            const float coeff = 2.0f * std::cos (w);
+            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f;
+            const float* x = audio.getReadPointer (0);
+            for (int i = 0; i < n; ++i)
+            {
+                s0 = x[i] + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            const float real = s1 - s2 * std::cos (w);
+            const float imag = s2 * std::sin (w);
+            return std::sqrt (real * real + imag * imag) / (float) juce::jmax (1, n);
+        };
+
+        const float fund = goertzel (buf, sr, 1000.0f);
+        const float h2 = goertzel (buf, sr, 2000.0f);
+        const float h3 = goertzel (buf, sr, 3000.0f);
+        const float h2Db = juce::Decibels::gainToDecibels (h2 / juce::jmax (fund, 1.0e-9f), -120.0f);
+        const float h3Db = juce::Decibels::gainToDecibels (h3 / juce::jmax (fund, 1.0e-9f), -120.0f);
+        expect (fund > 1.0e-4f && h2Db < -28.0f && h3Db < -28.0f,
+                "A compressed 1 kHz sine stays a sine",
+                "fund=" + std::to_string (fund) + " h2=" + std::to_string (h2Db)
+                    + " dB h3=" + std::to_string (h3Db) + " dB");
+
+        setParam (proc, "bands", 1.0f);
+        proc.reset();
+        const float auditoryDb = juce::Decibels::gainToDecibels (
+            steadyPeak (proc, buf, sr, 1000.0f, loudAmp, 96), -120.0f);
+        expect (auditoryDb < -6.0f - 1.5f,
+                "Auditory-band mode still compresses a loud sine",
+                "out=" + juce::String (auditoryDb, 1).toStdString() + " dBFS");
+
+        setParam (proc, "bands", 0.0f);
+        setParam (proc, "compknee", 6.0f);
+        setParam (proc, "highthresh", -8.0f);
+        proc.reset();
+        const float nearKneeDb = juce::Decibels::gainToDecibels (
+            steadyPeak (proc, buf, sr, 1000.0f, juce::Decibels::decibelsToGain (-6.0f), 96), -120.0f);
+        expect (nearKneeDb < -6.0f - 0.3f,
+                "A soft compressor knee starts reducing just above the threshold",
+                "out=" + juce::String (nearKneeDb, 1).toStdString() + " dBFS");
     }
 
     proc.releaseResources();

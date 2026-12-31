@@ -464,6 +464,55 @@ void AnalysisCore::queryWave (int group, int chan, int64_t t0, int64_t t1, int n
     if (pre) fillFromPost (r);
 }
 
+void AnalysisCore::copyWave (int group, int chan, int64_t t0, int n, std::vector<float>& out, std::vector<uint8_t>& valid)
+{
+    std::lock_guard<std::mutex> lk (mtx);
+    const int count = std::max (0, n);
+    out.assign ((size_t) count, 0.0f);
+    valid.assign ((size_t) count, 0);
+    if (count == 0) return;
+
+    const bool pre = group >= kPreOffset;
+    if (pre) group -= kPreOffset;
+    const auto rv = [this, pre] (int64_t p) { return pre ? rawPreValid (p) : rawValid (p); };
+    const auto ra = [this, pre] (int ch, int64_t p) { return pre ? rawPreAt (ch, p) : rawAt (ch, p); };
+    const int off = alignOffset.load();
+    const int dA = std::max (off, 0), dB = std::max (-off, 0);
+
+    for (int i = 0; i < count; ++i)
+    {
+        const int64_t p = t0 + i;
+        float l = 0.0f, rr = 0.0f;
+        bool ok = false;
+        if (group == gAl)
+        {
+            ok = rv (p - dA) && rv (p - dB);
+            if (ok)
+            {
+                l = ra (2, p - dB) - ra (0, p - dA);
+                rr = ra (3, p - dB) - ra (1, p - dA);
+            }
+        }
+        else if (rv (p))
+        {
+            ok = true;
+            const float al = ra (0, p), ar = ra (1, p), bl = ra (2, p), br = ra (3, p);
+            if (group == gA) { l = al; rr = ar; }
+            else if (group == gB) { l = bl; rr = br; }
+            else { l = bl - al; rr = br - ar; }
+        }
+        if (! ok) continue;
+        valid[(size_t) i] = 1;
+        switch (chan)
+        {
+            case chL: out[(size_t) i] = l; break;
+            case chR: out[(size_t) i] = rr; break;
+            case chM: out[(size_t) i] = 0.5f * (l + rr); break;
+            default:  out[(size_t) i] = 0.5f * (l - rr); break;
+        }
+    }
+}
+
 std::vector<Event> AnalysisCore::getEvents (int64_t t0, int64_t t1)
 {
     std::lock_guard<std::mutex> lk (mtx);

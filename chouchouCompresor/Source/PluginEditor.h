@@ -96,10 +96,11 @@ private:
     juce::Slider boostAtkSlider, boostRelSlider, boostSpeedSlider;
     juce::Slider grAtkSlider, grRelSlider, compSpeedSlider;
     juce::Slider mixSlider, makeupSlider;
+    juce::Slider expKneeSlider, compKneeSlider;
 
     juce::Label lowLabel, highLabel, upLabel, downLabel;
-    juce::Label boostAtkLabel, boostRelLabel, boostSpeedLabel;
-    juce::Label grAtkLabel, grRelLabel, compSpeedLabel;
+    juce::Label boostAtkLabel, boostRelLabel, boostSpeedLabel, expKneeLabel;
+    juce::Label grAtkLabel, grRelLabel, compSpeedLabel, compKneeLabel;
     juce::Label mixLabel, makeupLabel;
     juce::Label titleLabel, subtitleLabel, infoLabel, fftLabel;
     juce::Label boostTitle, grTitle, inTitle, rowBoostLabel, rowGrLabel, rowMixLabel;
@@ -115,6 +116,7 @@ private:
 
     juce::ToggleButton boostScButton { "Sidechain" }, compScButton { "Sidechain" };
     juce::ToggleButton autoGainButton { "Auto Gain" };
+    juce::ToggleButton bandsButton { "Auditory bands" };
     juce::Label scTitle;
 
     MeterBar boostMeter, grMeter, inMeter, scMeter;
@@ -126,9 +128,10 @@ private:
                                       upAttachment, downAttachment,
                                       boostAtkAttachment, boostRelAttachment, boostSpeedAttachment,
                                       grAtkAttachment, grRelAttachment, compSpeedAttachment,
-                                      mixAttachment, makeupAttachment;
+                                      mixAttachment, makeupAttachment,
+                                      expKneeAttachment, compKneeAttachment;
 
-    std::unique_ptr<ButtonAttachment> boostScAttachment, compScAttachment, autoGainAttachment;
+    std::unique_ptr<ButtonAttachment> boostScAttachment, compScAttachment, autoGainAttachment, bandsAttachment;
     std::array<juce::TextButton, NewProjectAudioProcessor::kTessituras> tessExpButtons;
     std::array<juce::TextButton, NewProjectAudioProcessor::kTessituras> tessCompButtons;
     std::array<std::unique_ptr<ButtonAttachment>, NewProjectAudioProcessor::kTessituras> tessExpAttachments;

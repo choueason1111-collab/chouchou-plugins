@@ -11,15 +11,17 @@ juce::StringArray diffSourceNames()
 }
 
 // per-pixel curve from a linear-frequency dB array (max of the bins under a pixel, interpolation when a pixel is narrower than a bin)
-static void curvePerPixel (const std::vector<float>& lin, double binHz, double fMin, double fMax, int w, std::vector<float>& out)
+static void curvePerPixel (const std::vector<float>& lin, double binHz, double fMin, double fMax, int w, std::vector<float>& out, bool logScale = true)
 {
     out.assign ((size_t) std::max (0, w), kFloorDb);
     const int n = (int) lin.size();
     if (n < 2 || w <= 0) return;
-    const double ratio = fMax / fMin;
+    const double ratio = fMax / std::max (1.0e-6, fMin);
     for (int px = 0; px < w; ++px)
     {
-        const double f0 = fMin * std::pow (ratio, (double) px / w), f1 = fMin * std::pow (ratio, (double) (px + 1) / w);
+        const double t0 = (double) px / w, t1 = (double) (px + 1) / w;
+        const double f0 = logScale ? fMin * std::pow (ratio, t0) : fMin + (fMax - fMin) * t0;
+        const double f1 = logScale ? fMin * std::pow (ratio, t1) : fMin + (fMax - fMin) * t1;
         const double b0 = f0 / binHz, b1 = f1 / binHz;
         const int k0 = (int) std::ceil (b0), k1 = (int) std::floor (b1);
         if (k1 >= k0)
@@ -79,48 +81,165 @@ SpectrumPanel::SpectrumPanel (Proc& p, const juce::String& pfx, int defaultMode)
       showA (p, pfx + "_a", "A", true), showB (p, pfx + "_b", "B", true), showDelta (p, pfx + "_d", "Delta", false),
       peaks (p, pfx + "_pk", "Peaks", true), hold (p, pfx + "_hold", "Hold", false), avg (p, pfx + "_avg", "Avg", false),
       mx_ (p, pfx + "_max", "Max", false), refs (p, pfx + "_ref", "Refs", true), fill (p, pfx + "_fill", "Fill", true),
-      harm (p, pfx + "_harm", "Harm", false), unwrap (p, pfx + "_unw", "Unwrap", false), lr (p, pfx + "_lr", "L/R", false)
+      harm (p, pfx + "_harm", "Harm", false), unwrap (p, pfx + "_unw", "Unwrap", false), lr (p, pfx + "_lr", "L/R", false),
+      logBtn (p, pfx + "_log", "Log", true), autoBtn (p, pfx + "_autodb", "Auto", true),
+      lockH (p, pfx + "_lockh", "Lock H", false), lockV (p, pfx + "_lockv", "Lock V", false),
+      hideBar (p, pfx + "_hide", "Hide", false)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &mode, &showA, &showB, &showDelta, &peaks, &hold, &avg, &mx_, &refs, &fill, &harm, &unwrap, &lr,
-                                                             &fDown, &fUp, &tDown, &tUp, &reset })
+                                                             &logBtn, &autoBtn, &lockH, &lockV, &hideBar,
+                                                             &fDown, &fUp, &tDown, &tUp, &reset, &fit, &undoBtn, &redoBtn, &zoomSel, &fitSel,
+                                                             &markBtn, &saveViewBtn, &view1, &view2, &view3,
+                                                             &fMinEdit, &fMaxEdit, &dbMinEdit, &dbMaxEdit, &goEdit, &gridEdit, &analysis })
         addAndMakeVisible (*c);
-    for (auto* b : { &fDown, &fUp, &tDown, &tUp, &reset })
+    analysis.setColour (juce::Label::textColourId, theme::text);
+    analysis.setColour (juce::Label::backgroundColourId, theme::panel);
+    analysis.setFont (juce::FontOptions (12.0f));
+    analysis.setJustificationType (juce::Justification::centredLeft);
+    analysis.setInterceptsMouseClicks (false, false);
+    for (auto* b : { &fDown, &fUp, &tDown, &tUp, &reset, &fit, &undoBtn, &redoBtn, &zoomSel, &fitSel, &markBtn, &saveViewBtn, &view1, &view2, &view3 })
     {
         b->setColour (juce::TextButton::buttonColourId, theme::panel2);
         b->setColour (juce::TextButton::textColourOffId, theme::text);
     }
+    for (auto* ed : { &fMinEdit, &fMaxEdit, &dbMinEdit, &dbMaxEdit, &goEdit, &gridEdit })
+    {
+        ed->setColour (juce::TextEditor::backgroundColourId, theme::panel2);
+        ed->setColour (juce::TextEditor::textColourId, theme::text);
+        ed->setColour (juce::TextEditor::outlineColourId, theme::grid);
+        ed->setJustification (juce::Justification::centred);
+        ed->setFont (juce::FontOptions (12.0f));
+    }
+    fMinEdit.setTooltip ("Minimum frequency (Hz)");
+    fMaxEdit.setTooltip ("Maximum frequency (Hz)");
+    dbMinEdit.setTooltip ("Minimum amplitude (dBFS)");
+    dbMaxEdit.setTooltip ("Reference level / maximum amplitude (dBFS)");
+    goEdit.setTooltip ("Centre the view on this frequency (Hz)");
+    gridEdit.setTooltip ("Grid density: 1 sparse, 2 normal, 3 dense");
+    fMinEdit.setTextToShowWhenEmpty ("f min", theme::dim);
+    fMaxEdit.setTextToShowWhenEmpty ("f max", theme::dim);
+    dbMinEdit.setTextToShowWhenEmpty ("dB min", theme::dim);
+    dbMaxEdit.setTextToShowWhenEmpty ("dB max", theme::dim);
+    goEdit.setTextToShowWhenEmpty ("centre", theme::dim);
+    gridEdit.setTextToShowWhenEmpty ("grid", theme::dim);
+    setWantsKeyboardFocus (true);
     showA.setColour (juce::TextButton::buttonOnColourId, theme::colourA (proc).darker (0.4f));
     showB.setColour (juce::TextButton::buttonOnColourId, theme::colourB (proc).darker (0.4f));
     showDelta.setColour (juce::TextButton::buttonOnColourId, theme::raw.darker (0.4f));
 
-    const auto zoomF = [this] (double f)
-    {
-        const double lo = std::log (fMinHz()), hi = std::log (fMaxHz());
-        const double c = 0.5 * (lo + hi), h = 0.5 * (hi - lo) * f;
-        const double fs = proc.core().sampleRate();
-        proc.setUi (key ("fmin"), (double) juce::jlimit (5.0, fs * 0.49 - 10.0, std::exp (c - h)));
-        proc.setUi (key ("fmax"), (double) juce::jlimit (30.0, fs * 0.49, std::exp (c + h)));
-    };
-    fDown.onClick = [zoomF] { zoomF (2.0); };
-    fUp.onClick = [zoomF] { zoomF (0.5); };
-    const auto zoomT = [this] (double f)
+    fDown.onClick = [this] { zoomFrequency (2.0, (float) plotArea().getCentreX()); };
+    fUp.onClick = [this] { zoomFrequency (0.5, (float) plotArea().getCentreX()); };
+    tDown.onClick = [this]
     {
         const int m = getMode();
         if (m >= SpecA && m <= SpecDelta)
-            proc.setUi (key ("sgcols"), juce::jlimit (60, AnalysisCore::kSpecCols, (int) std::lround (proc.uiInt (key ("sgcols"), 600) * f)));
+            proc.setUi (key ("sgcols"), juce::jlimit (60, AnalysisCore::kSpecCols, (int) std::lround (proc.uiInt (key ("sgcols"), 600) / 1.5)));
+        else if (m == Spectrum || m == Octaves)
+            zoomAmplitude (1.5, (float) plotArea().getCentreY());
         else
-            proc.setUi (key ("tfrange"), (double) juce::jlimit (3.0, 120.0, proc.uiFloat (key ("tfrange"), 24.0f) * f));
+            proc.setUi (key ("tfrange"), (double) juce::jlimit (3.0, 120.0, proc.uiFloat (key ("tfrange"), 24.0f) / 1.5));
     };
-    tDown.onClick = [zoomT] { zoomT (1.0 / 1.5); };
-    tUp.onClick = [zoomT] { zoomT (1.5); };
+    tUp.onClick = [this]
+    {
+        const int m = getMode();
+        if (m >= SpecA && m <= SpecDelta)
+            proc.setUi (key ("sgcols"), juce::jlimit (60, AnalysisCore::kSpecCols, (int) std::lround (proc.uiInt (key ("sgcols"), 600) * 1.5)));
+        else if (m == Spectrum || m == Octaves)
+            zoomAmplitude (1.0 / 1.5, (float) plotArea().getCentreY());
+        else
+            proc.setUi (key ("tfrange"), (double) juce::jlimit (3.0, 120.0, proc.uiFloat (key ("tfrange"), 24.0f) * 1.5));
+    };
     reset.onClick = [this]
     {
-        proc.setUi (key ("fmin"), 20.0); proc.setUi (key ("fmax"), std::min (20000.0, proc.core().sampleRate() * 0.49));
+        resetZoom();
         proc.setUi (key ("sgcols"), 600); proc.setUi (key ("tfrange"), 24.0);
         proc.core().resetMaxSpectrum();
     };
+    fit.onClick = [this] { fitAll(); };
+    undoBtn.onClick = [this] { undoNav(); };
+    redoBtn.onClick = [this] { redoNav(); };
+    zoomSel.onClick = [this] { zoomToSelection(); };
+    fitSel.onClick = [this] { fitSelection(); };
+    markBtn.onClick = [this] { placeMarker(); };
+    saveViewBtn.onClick = [this]
+    {
+        const int slot = juce::jlimit (1, 3, proc.uiInt (key ("vslot"), 1));
+        saveView (slot);
+        proc.setUi (key ("vslot"), slot == 3 ? 1 : slot + 1);
+    };
+    view1.onClick = [this] { recallView (1); };
+    view2.onClick = [this] { recallView (2); };
+    view3.onClick = [this] { recallView (3); };
+    auto applyFreqEditors = [this]
+    {
+        pushNav();
+        double f0 = fMinEdit.getText().getDoubleValue();
+        double f1 = fMaxEdit.getText().getDoubleValue();
+        clampFrequency (f0, f1);
+        proc.setUi (key ("fmin"), f0);
+        proc.setUi (key ("fmax"), f1);
+        syncRangeEditors();
+    };
+    fMinEdit.onReturnKey = applyFreqEditors;
+    fMaxEdit.onReturnKey = applyFreqEditors;
+    auto applyDbEditors = [this]
+    {
+        pushNav();
+        const float d0 = (float) dbMinEdit.getText().getDoubleValue();
+        const float d1 = (float) dbMaxEdit.getText().getDoubleValue();
+        applyRange (fMinHz(), fMaxHz(), std::min (d0, d1 - 1.0f), std::max (d1, d0 + 1.0f), true);
+        syncRangeEditors();
+    };
+    dbMinEdit.onReturnKey = applyDbEditors;
+    dbMaxEdit.onReturnKey = applyDbEditors;
+    goEdit.onReturnKey = [this]
+    {
+        const double f = goEdit.getText().getDoubleValue();
+        if (f <= 0.0) return;
+        pushNav();
+        const double span = logScale() ? std::log ((double) fMaxHz() / (double) fMinHz()) : (double) (fMaxHz() - fMinHz());
+        double f0 = 0.0, f1 = 0.0;
+        if (logScale())
+        {
+            f0 = f / std::exp (0.5 * span);
+            f1 = f * std::exp (0.5 * span);
+        }
+        else
+        {
+            f0 = f - 0.5 * span;
+            f1 = f + 0.5 * span;
+        }
+        clampFrequency (f0, f1);
+        proc.setUi (key ("fmin"), f0);
+        proc.setUi (key ("fmax"), f1);
+        syncRangeEditors();
+    };
+    gridEdit.onReturnKey = [this]
+    {
+        proc.setUi (key ("grid"), juce::jlimit (1, 3, gridEdit.getText().getIntValue()));
+        syncRangeEditors();
+    };
+    hideBar.onClick = [this] { proc.setUi (key ("hide"), hideBar.getToggleState()); resized(); repaint(); };
+    logBtn.onClick = [this] { proc.setUi (key ("log"), logBtn.getToggleState()); repaint(); };
+    autoBtn.onClick = [this]
+    {
+        proc.setUi (key ("autodb"), autoBtn.getToggleState());
+        if (autoBtn.getToggleState()) autoScale();
+        else applyRange (fMinHz(), fMaxHz(), dbLo(), dbHi(), true);
+    };
     fDown.setTooltip ("Frequency zoom out"); fUp.setTooltip ("Frequency zoom in");
-    tDown.setTooltip ("Time (spectrogram) / range (transfer function) -"); tUp.setTooltip ("Time (spectrogram) / range (transfer function) +");
+    tDown.setTooltip ("Amplitude zoom out on Spectrum, time or range on the other views");
+    tUp.setTooltip ("Amplitude zoom in on Spectrum, time or range on the other views");
+    fit.setTooltip ("Show the whole spectrum");
+    undoBtn.setTooltip ("Undo the last zoom or pan");
+    redoBtn.setTooltip ("Redo the last zoom or pan");
+    zoomSel.setTooltip ("Zoom to the selected frequency range");
+    fitSel.setTooltip ("Fit the view to the selection");
+    markBtn.setTooltip ("Place a marker at the cursor");
+    logBtn.setTooltip ("Logarithmic or linear frequency axis");
+    autoBtn.setTooltip ("Fit the amplitude scale to the visible spectrum");
+    lockH.setTooltip ("Lock the frequency axis");
+    lockV.setTooltip ("Lock the amplitude axis");
     setOpaque (true);
     startTimerHz (30);
 }
@@ -133,37 +252,130 @@ void SpectrumPanel::setMode (int m) { proc.setUi (key ("mode"), m); mode.sync();
 void SpectrumPanel::syncControls()
 {
     mode.sync();
-    for (auto* t : { &showA, &showB, &showDelta, &peaks, &hold, &avg, &mx_, &refs, &fill, &harm, &unwrap, &lr }) t->sync();
+    for (auto* t : { &showA, &showB, &showDelta, &peaks, &hold, &avg, &mx_, &refs, &fill, &harm, &unwrap, &lr, &logBtn, &autoBtn, &lockH, &lockV, &hideBar }) t->sync();
+    autoBtn.setToggleState (! proc.uiBool (key ("dbfixed"), false), juce::dontSendNotification);
+    if (! fMinEdit.hasKeyboardFocus (true)) syncRangeEditors();
 }
 
 void SpectrumPanel::timerCallback()
 {
     syncControls();
+    refreshAnalysis();
     if (isShowing()) repaint();
 }
 
 void SpectrumPanel::resized()
 {
-    int x = 3, y = 3;
     const int h = 22, w = getWidth();
+    int x = 3, y = 3;
     const auto place = [&] (juce::Component& c, int cw)
     {
         if (x + cw > w - 3 && x > 3) { x = 3; y += h + 2; }
         c.setBounds (x, y, cw, h);
         x += cw + 3;
     };
-    place (mode, 130); place (showA, 30); place (showB, 30); place (showDelta, 46); place (peaks, 48); place (hold, 40); place (avg, 38);
-    place (mx_, 38); place (refs, 42); place (fill, 36); place (harm, 44); place (unwrap, 58); place (lr, 34);
-    place (fDown, 28); place (fUp, 28); place (tDown, 28); place (tUp, 28); place (reset, 48);
+    const auto nextRow = [&]
+    {
+        x = 3;
+        y += h + 2;
+    };
+    const bool hidden = proc.uiBool (key ("hide"), false);
+    hideBar.setButtonText (hidden ? "Show" : "Hide");
+    place (hideBar, 44);
+    if (! hidden)
+    {
+        place (mode, 118); place (showA, 28); place (showB, 28); place (showDelta, 44); place (peaks, 46); place (hold, 38); place (avg, 36);
+        place (mx_, 36); place (refs, 40); place (fill, 34); place (harm, 42); place (unwrap, 54); place (lr, 32);
+        nextRow();
+        place (logBtn, 36); place (autoBtn, 40); place (lockH, 52); place (lockV, 52);
+        place (fDown, 28); place (fUp, 28); place (tDown, 28); place (tUp, 28);
+        place (fit, 32); place (reset, 48); place (undoBtn, 42); place (redoBtn, 42);
+        place (zoomSel, 62); place (fitSel, 52); place (markBtn, 42);
+        nextRow();
+        place (fMinEdit, 62); place (fMaxEdit, 62); place (dbMinEdit, 56); place (dbMaxEdit, 56);
+        place (goEdit, 62); place (gridEdit, 28); place (saveViewBtn, 40); place (view1, 28); place (view2, 28); place (view3, 28);
+    }
+    else
+    {
+        for (auto* c : std::initializer_list<juce::Component*> { &mode, &showA, &showB, &showDelta, &peaks, &hold, &avg, &mx_, &refs, &fill, &harm, &unwrap, &lr,
+                                                                 &logBtn, &autoBtn, &lockH, &lockV, &fDown, &fUp, &tDown, &tUp, &reset, &fit, &undoBtn, &redoBtn,
+                                                                 &zoomSel, &fitSel, &markBtn, &saveViewBtn, &view1, &view2, &view3,
+                                                                 &fMinEdit, &fMaxEdit, &dbMinEdit, &dbMaxEdit, &goEdit, &gridEdit })
+            c->setBounds ({});
+    }
     toolbarH = y + h + 4;
+    analysis.setBounds (4, getHeight() - 18, std::max (40, getWidth() - 8), 16);
 }
 
-static constexpr int kLeft = 52, kBottom = 18;
+static constexpr int kLeft = 52, kBottom = 34;
+
+static float levelAt (const std::vector<float>& db, double binHz, float f)
+{
+    const int n = (int) db.size();
+    if (n < 2 || binHz <= 0.0) return kFloorDb;
+    const double x = (double) f / binHz;
+    if (x <= 0.0) return db.front();
+    if (x >= (double) (n - 1)) return db.back();
+    const int k = (int) std::floor (x);
+    const float fr = (float) (x - (double) k);
+    return db[(size_t) k] * (1.0f - fr) + db[(size_t) k + 1] * fr;
+}
+
+juce::Rectangle<int> SpectrumPanel::ampArea() const
+{
+    return lastMain.getHeight() > 10 ? lastMain : plotArea();
+}
+
+void SpectrumPanel::refreshAnalysis()
+{
+    const auto snap = proc.core().getSnapshot();
+    juce::String t;
+    if (getMode() == Spectrum && ampArea().contains (mx, my))
+    {
+        const float f = xToFreq ((float) mx);
+        t << hzString (f) << "  " << dbString (yToDb ((float) my, ampArea()));
+        if (snap != nullptr && snap->spectrum != nullptr)
+        {
+            const auto& sp = *snap->spectrum;
+            const float a = levelAt (sp.dbA, sp.binHz, f), b = levelAt (sp.dbB, sp.binHz, f);
+            t << "   A " << dbString (a) << "   B " << dbString (b) << "   B-A " << dbString (b - a, 2);
+        }
+    }
+    if (snap != nullptr && snap->spectrum != nullptr)
+    {
+        const auto& sp = *snap->spectrum;
+        const auto& peaksNow = ! sp.peaksB.empty() ? sp.peaksB : sp.peaksA;
+        if (! peaksNow.empty())
+            t << "   peak " << hzString (peaksNow.front().freq) << " " << dbString (peaksNow.front().db);
+        const auto& h = sp.harmB.f0 > 0.0f ? sp.harmB : sp.harmA;
+        if (h.f0 > 0.0f)
+            t << "   f0 " << hzString (h.f0) << "  THD " << juce::String (h.thdPercent, 2) << "%";
+        if (sp.statsB.centroid > 0.0f)
+            t << "   centroid " << hzString (sp.statsB.centroid);
+    }
+    juce::StringArray parts;
+    parts.addTokens (proc.uiString (key ("marks"), {}), ";", "");
+    parts.removeEmptyStrings();
+    if (parts.size() >= 2)
+    {
+        const float f0 = parts[parts.size() - 2].upToFirstOccurrenceOf (":", false, false).getFloatValue();
+        const float d0 = parts[parts.size() - 2].fromFirstOccurrenceOf (":", false, false).getFloatValue();
+        const float f1 = parts[parts.size() - 1].upToFirstOccurrenceOf (":", false, false).getFloatValue();
+        const float d1 = parts[parts.size() - 1].fromFirstOccurrenceOf (":", false, false).getFloatValue();
+        t << "   dF " << hzString (std::abs (f1 - f0)) << "  dB " << juce::String (d1 - d0, 2);
+    }
+    t << "   " << hzString (fMinHz()) << "-" << hzString (fMaxHz())
+      << "  " << juce::String (dbLo(), 1) << ".." << juce::String (dbHi(), 1) << " dB"
+      << (logScale() ? "  log" : "  lin");
+    analysis.setText (t.trim(), juce::dontSendNotification);
+}
 
 juce::Rectangle<int> SpectrumPanel::plotArea() const
 {
     return getLocalBounds().withTrimmedTop (toolbarH).withTrimmedLeft (kLeft).withTrimmedBottom (kBottom).withTrimmedRight (6);
 }
+
+bool SpectrumPanel::logScale() const { return proc.uiBool (key ("log"), true); }
 
 float SpectrumPanel::fMinHz() const
 {
@@ -174,18 +386,77 @@ float SpectrumPanel::fMaxHz() const
 {
     const double fs = proc.core().sampleRate();
     const float def = (float) std::min (20000.0, fs * 0.49);
-    return juce::jlimit (fMinHz() * 1.5f, (float) (fs * 0.49), proc.uiFloat (key ("fmax"), def));
+    const float minSpan = logScale() ? fMinHz() * 1.05f : fMinHz() + 20.0f;
+    return juce::jlimit (minSpan, (float) (fs * 0.49), proc.uiFloat (key ("fmax"), def));
 }
 float SpectrumPanel::xToFreq (float x) const
 {
     const auto r = plotArea();
     const float t = juce::jlimit (0.0f, 1.0f, (x - (float) r.getX()) / (float) std::max (1, r.getWidth()));
+    if (! logScale()) return fMinHz() + (fMaxHz() - fMinHz()) * t;
     return fMinHz() * std::pow (fMaxHz() / fMinHz(), t);
 }
 float SpectrumPanel::freqToX (float f) const
 {
     const auto r = plotArea();
-    return (float) r.getX() + (float) r.getWidth() * std::log (f / fMinHz()) / std::log (fMaxHz() / fMinHz());
+    const float lo = fMinHz(), hi = fMaxHz();
+    const float t = logScale() ? std::log (juce::jmax (1.0e-3f, f) / lo) / std::log (hi / lo)
+                               : (f - lo) / std::max (1.0e-3f, hi - lo);
+    return (float) r.getX() + (float) r.getWidth() * juce::jlimit (0.0f, 1.0f, t);
+}
+float SpectrumPanel::yToFreq (float y, juce::Rectangle<int> img) const
+{
+    const float t = 1.0f - juce::jlimit (0.0f, 1.0f, (y - (float) img.getY()) / (float) std::max (1, img.getHeight()));
+    if (! logScale()) return fMinHz() + (fMaxHz() - fMinHz()) * t;
+    return fMinHz() * std::pow (fMaxHz() / fMinHz(), t);
+}
+float SpectrumPanel::freqToY (float f, juce::Rectangle<int> img) const
+{
+    const float lo = fMinHz(), hi = fMaxHz();
+    const float t = logScale() ? std::log (juce::jlimit (lo, hi, f) / lo) / std::log (hi / lo)
+                               : (juce::jlimit (lo, hi, f) - lo) / std::max (1.0e-3f, hi - lo);
+    return (float) img.getY() + (float) img.getHeight() * (1.0f - t);
+}
+float SpectrumPanel::dbHi() const
+{
+    if (proc.uiBool (key ("dbfixed"), false))
+        return proc.uiFloat (key ("dbhi"), 0.0f);
+    const auto snap = proc.core().getSnapshot();
+    const float pk = snap != nullptr && snap->spectrum != nullptr ? snap->spectrum->peakLevelDb : 0.0f;
+    const auto dsA = displayFor ("A"), dsB = displayFor ("B");
+    const bool sA = proc.uiBool (key ("a"), true), sB = proc.uiBool (key ("b"), true);
+    float hi = -1000.0f;
+    if (sA || ! sB) hi = std::max (hi, ColourMap::effectiveMax (dsA, pk));
+    if (sB) hi = std::max (hi, ColourMap::effectiveMax (dsB, pk));
+    return hi > -999.0f ? hi : ColourMap::effectiveMax (dsB, pk);
+}
+float SpectrumPanel::dbLo() const
+{
+    if (proc.uiBool (key ("dbfixed"), false))
+        return std::min (proc.uiFloat (key ("dblo"), -110.0f), dbHi() - 1.0f);
+    const auto snap = proc.core().getSnapshot();
+    const float pk = snap != nullptr && snap->spectrum != nullptr ? snap->spectrum->peakLevelDb : 0.0f;
+    const auto dsA = displayFor ("A"), dsB = displayFor ("B");
+    const bool sA = proc.uiBool (key ("a"), true), sB = proc.uiBool (key ("b"), true);
+    const float hi = dbHi();
+    float lo = 1000.0f;
+    if (sA || ! sB)
+    {
+        const float h = ColourMap::effectiveMax (dsA, pk);
+        lo = std::min (lo, ColourMap::effectiveMin (dsA, h));
+    }
+    if (sB)
+    {
+        const float h = ColourMap::effectiveMax (dsB, pk);
+        lo = std::min (lo, ColourMap::effectiveMin (dsB, h));
+    }
+    if (lo > 999.0f) lo = ColourMap::effectiveMin (dsB, hi);
+    return std::min (lo, hi - 1.0f);
+}
+float SpectrumPanel::yToDb (float y, juce::Rectangle<int> plot) const
+{
+    const float t = juce::jlimit (0.0f, 1.0f, ((float) plot.getBottom() - y) / (float) std::max (1, plot.getHeight()));
+    return dbLo() + t * (dbHi() - dbLo());
 }
 
 DisplaySettings SpectrumPanel::displayFor (const juce::String& set) const { return readDisplay (proc, set); }
@@ -203,21 +474,45 @@ float SpectrumPanel::autoPeak (const std::shared_ptr<const SpectrumSnapshot>& s,
 void SpectrumPanel::paintFreqGrid (juce::Graphics& g, juce::Rectangle<int> r, bool labels)
 {
     const float lo = fMinHz(), hi = fMaxHz();
+    const int density = juce::jlimit (1, 3, proc.uiInt (key ("grid"), 2));
     g.setFont (10.0f);
-    for (float dec = 1.0f; dec <= 10000.0f; dec *= 10.0f)
-        for (int m = 1; m <= 9; ++m)
+    if (logScale())
+    {
+        for (float dec = 1.0f; dec <= 100000.0f; dec *= 10.0f)
+            for (int m = 1; m <= 9; ++m)
+            {
+                if (density == 1 && m != 1) continue;
+                if (density == 2 && m != 1 && m != 2 && m != 5) continue;
+                const float f = dec * (float) m;
+                if (f < lo || f > hi) continue;
+                const float x = freqToX (f);
+                g.setColour (m == 1 ? theme::gridHi : theme::grid);
+                g.drawVerticalLine ((int) x, (float) r.getY(), (float) r.getBottom());
+                if (labels && (m == 1 || (density >= 2 && (m == 2 || m == 5))))
+                {
+                    g.setColour (theme::dim);
+                    g.drawText (hzString (f), (int) x - 24, getHeight() - kBottom + 2, 48, 12, juce::Justification::centred, false);
+                }
+            }
+    }
+    else
+    {
+        const float span = std::max (1.0f, hi - lo);
+        const float raw = span / (float) (density == 1 ? 4 : density == 2 ? 8 : 12);
+        const float mag = std::pow (10.0f, std::floor (std::log10 (std::max (1.0f, raw))));
+        const float step = raw > 5.0f * mag ? 10.0f * mag : raw > 2.0f * mag ? 5.0f * mag : 2.0f * mag;
+        for (float f = std::ceil (lo / step) * step; f <= hi; f += step)
         {
-            const float f = dec * (float) m;
-            if (f < lo || f > hi) continue;
             const float x = freqToX (f);
-            g.setColour (m == 1 ? theme::gridHi : theme::grid);
+            g.setColour (theme::grid);
             g.drawVerticalLine ((int) x, (float) r.getY(), (float) r.getBottom());
-            if (labels && (m == 1 || m == 2 || m == 5))
+            if (labels)
             {
                 g.setColour (theme::dim);
                 g.drawText (hzString (f), (int) x - 24, getHeight() - kBottom + 2, 48, 12, juce::Justification::centred, false);
             }
         }
+    }
 }
 
 void SpectrumPanel::paintLegend (juce::Graphics& g, juce::Rectangle<int> r, const DisplaySettings& ds, float autoPk)
@@ -260,16 +555,10 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
     if (diffOn) { xStrip = main.removeFromBottom (stripH); main.removeFromBottom (4); }
     if (sD)     { dStrip = main.removeFromBottom (stripH); main.removeFromBottom (4); }
 
+    lastMain = main;
     const auto dsA = displayFor ("A"), dsB = displayFor ("B"), dsD = displayFor ("D");
-    float hi = -1000.0f, lo = 1000.0f;
-    const auto includeSet = [&] (const DisplaySettings& ds)
-    {
-        const float h = ColourMap::effectiveMax (ds, sp != nullptr ? sp->peakLevelDb : 0.0f);
-        hi = std::max (hi, h); lo = std::min (lo, ColourMap::effectiveMin (ds, h));
-    };
-    if (sA || ! sB) includeSet (dsA);
-    if (sB) includeSet (dsB);
-    if (hi - lo < 6.0f) lo = hi - 6.0f;
+    float hi = dbHi(), lo = dbLo();
+    if (hi - lo < 1.0f) lo = hi - 1.0f;
 
     const auto yOf = [&] (float db, juce::Rectangle<int> rr, float h2, float l2) { return (float) rr.getBottom() - juce::jlimit (0.0f, 1.0f, (db - l2) / (h2 - l2)) * (float) rr.getHeight(); };
 
@@ -278,8 +567,10 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
     g.fillRect (main);
     paintFreqGrid (g, main, ! sD && ! diffOn);
     {
-        float step = 20.0f;
-        for (float s : { 5.0f, 10.0f, 20.0f, 40.0f }) { step = s; if ((float) main.getHeight() * s / (hi - lo) >= 26.0f) break; }
+        const int density = juce::jlimit (1, 3, proc.uiInt (key ("grid"), 2));
+        const float minPx = density == 1 ? 40.0f : density == 2 ? 26.0f : 16.0f;
+        float step = 40.0f;
+        for (float s : { 1.0f, 2.0f, 5.0f, 10.0f, 20.0f, 40.0f }) { step = s; if ((float) main.getHeight() * s / (hi - lo) >= minPx) break; }
         g.setFont (10.0f);
         for (float db = std::ceil (lo / step) * step; db <= hi; db += step)
         {
@@ -303,7 +594,7 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
         std::vector<float> c;
         const auto curve = [&] (const std::vector<float>& lin, juce::Colour col, float thick, float alpha, juce::Rectangle<int> rr, float h2, float l2, bool filled, const DisplaySettings* ds)
         {
-            curvePerPixel (lin, sp->binHz, fMin, fMax, w, c);
+            curvePerPixel (lin, sp->binHz, fMin, fMax, w, c, logScale());
             juce::Path path;
             for (int px = 0; px < w; ++px)
             {
@@ -343,7 +634,7 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
                 bool st = false;
                 for (int px = 0; px < w; ++px)
                 {
-                    const float f = (float) (fMin * std::pow (fMax / fMin, ((double) px + 0.5) / w));
+                    const float f = xToFreq ((float) main.getX() + (float) px + 0.5f);
                     const float y = yOf (gridValue (rf.db, f, rf.fs), main, hi, lo);
                     if (! st) { p.startNewSubPath ((float) main.getX(), y); st = true; } else p.lineTo ((float) (main.getX() + px), y);
                 }
@@ -361,9 +652,9 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
         if (sFill && sA && sB) { /* B filled, A line on top is already drawn before: redraw A outline */ curve (sp->dbA, theme::colourA (proc), 1.6f, 1.0f, main, hi, lo, false, nullptr); }
 
         // data used by the cursor read-out
-        curvePerPixel (sp->dbA, sp->binHz, fMin, fMax, w, curA);
-        curvePerPixel (sp->dbB, sp->binHz, fMin, fMax, w, curB);
-        curvePerPixel (sp->dbDelta, sp->binHz, fMin, fMax, w, curD);
+        curvePerPixel (sp->dbA, sp->binHz, fMin, fMax, w, curA, logScale());
+        curvePerPixel (sp->dbB, sp->binHz, fMin, fMax, w, curB, logScale());
+        curvePerPixel (sp->dbDelta, sp->binHz, fMin, fMax, w, curD, logScale());
 
         if (sPk)
         {
@@ -443,7 +734,7 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
                 juce::Path p;
                 for (int px = 0; px < w; ++px)
                 {
-                    const float f = (float) (fMin * std::pow (fMax / fMin, ((double) px + 0.5) / w));
+                    const float f = xToFreq ((float) xStrip.getX() + (float) px + 0.5f);
                     const float d = gridValue (gx, f, sp->fs) - gridValue (gy, f, sp->fs);
                     const float y = (float) xStrip.getCentreY() - juce::jlimit (-1.0f, 1.0f, d / range) * (float) xStrip.getHeight() * 0.5f;
                     if (px == 0) p.startNewSubPath ((float) xStrip.getX(), y); else p.lineTo ((float) (xStrip.getX() + px), y);
@@ -477,13 +768,69 @@ void SpectrumPanel::paintSpectrum (juce::Graphics& g, juce::Rectangle<int> r, co
         const float f = xToFreq ((float) mx);
         g.setColour (juce::Colours::white.withAlpha (0.4f));
         g.drawVerticalLine (mx, (float) r.getY(), (float) r.getBottom());
-        juce::String t = hzString (f) + "   A " + dbString (curA[(size_t) px]) + "   B " + dbString (curB[(size_t) px]) + "   Delta " + dbString (curD[(size_t) px]);
+        const float yDb = yToDb ((float) my, main);
+        juce::String nearest = "-";
+        float best = 1.0e9f;
+        const auto consider = [&] (const std::vector<SpecPeak>& pk)
+        {
+            for (const auto& p : pk)
+            {
+                const float d = std::abs (p.freq - f);
+                if (d < best) { best = d; nearest = hzString (p.freq) + " " + dbString (p.db); }
+            }
+        };
+        consider (sp->peaksA); consider (sp->peaksB);
+        juce::String t = hzString (f) + "  " + dbString (yDb) + "   A " + dbString (curA[(size_t) px])
+                       + "   B " + dbString (curB[(size_t) px]) + "   pk " + nearest
+                       + "   x " + juce::String (mx) + " y " + juce::String (my);
+        if (sp->harmB.f0 > 0.0f || sp->harmA.f0 > 0.0f)
+            t += "   f0 " + hzString (sp->harmB.f0 > 0.0f ? sp->harmB.f0 : sp->harmA.f0);
+        const auto marks = proc.uiString (key ("marks"), {});
+        if (marks.isNotEmpty())
+        {
+            juce::StringArray parts;
+            parts.addTokens (marks, ";", "");
+            if (parts.size() >= 2)
+            {
+                const float f0 = parts[parts.size() - 2].upToFirstOccurrenceOf (":", false, false).getFloatValue();
+                const float d0 = parts[parts.size() - 2].fromFirstOccurrenceOf (":", false, false).getFloatValue();
+                const float f1 = parts[parts.size() - 1].upToFirstOccurrenceOf (":", false, false).getFloatValue();
+                const float d1 = parts[parts.size() - 1].fromFirstOccurrenceOf (":", false, false).getFloatValue();
+                t += "   dF " + hzString (std::abs (f1 - f0)) + "  dB " + juce::String (d1 - d0, 2);
+            }
+        }
         g.setColour (theme::bg.withAlpha (0.85f));
-        g.fillRect (main.getRight() - 300, main.getY() + 2, 296, 16);
+        g.fillRect (main.getX() + 4, main.getBottom() - 18, main.getWidth() - 8, 16);
         g.setColour (theme::text);
         g.setFont (11.0f);
-        g.drawText (t, main.getRight() - 296, main.getY() + 2, 292, 16, juce::Justification::centredRight, false);
+        g.drawText (t, main.getX() + 6, main.getBottom() - 18, main.getWidth() - 10, 16, juce::Justification::centredLeft, false);
     }
+
+    if (selOn)
+    {
+        const float x0 = freqToX (selectionLo()), x1 = freqToX (selectionHi());
+        g.setColour (theme::accent.withAlpha (0.18f));
+        g.fillRect (juce::Rectangle<float> (std::min (x0, x1), (float) main.getY(), std::abs (x1 - x0), (float) main.getHeight()));
+    }
+    {
+        juce::StringArray parts;
+        parts.addTokens (proc.uiString (key ("marks"), {}), ";", "");
+        for (const auto& m : parts)
+        {
+            const float mf = m.upToFirstOccurrenceOf (":", false, false).getFloatValue();
+            const float md = m.fromFirstOccurrenceOf (":", false, false).getFloatValue();
+            if (mf < fMinHz() || mf > fMaxHz()) continue;
+            const float x = freqToX (mf), y = yOf (md, main, hi, lo);
+            g.setColour (juce::Colours::white);
+            g.drawLine (x, y - 6.0f, x, y + 6.0f, 1.0f);
+            g.drawLine (x - 6.0f, y, x + 6.0f, y, 1.0f);
+        }
+    }
+    g.setColour (theme::dim);
+    g.setFont (10.0f);
+    g.drawText (hzString (fMinHz()) + " - " + hzString (fMaxHz()) + "    " + juce::String (lo, 1) + " .. " + juce::String (hi, 1) + " dB"
+                    + (logScale() ? "    log" : "    lin"),
+                main.getX() + 4, main.getY() + 14, 360, 12, juce::Justification::centredLeft, false);
 }
 
 // ================================================================== octave bands
@@ -732,7 +1079,9 @@ juce::Image SpectrumPanel::renderSpectrogram (int kind, int width, int height, f
     std::vector<int> rowOf ((size_t) height);
     for (int y = 0; y < height; ++y)
     {
-        const double f = (double) fMax * std::pow ((double) fMin / fMax, ((double) y + 0.5) / height);
+        const double t = 1.0 - ((double) y + 0.5) / height;
+        const double f = logScale() ? (double) fMin * std::pow ((double) fMax / fMin, t)
+                                    : (double) fMin + ((double) fMax - fMin) * t;
         const double x = (double) (kDispBins - 1) * std::log (f / 20.0) / std::log (gridHi / 20.0);
         rowOf[(size_t) y] = juce::jlimit (0, kDispBins - 1, (int) std::lround (x));
     }
@@ -785,7 +1134,7 @@ void SpectrumPanel::paintSpectrogram (juce::Graphics& g, juce::Rectangle<int> r,
         {
             const float f = dec * (float) m;
             if (f < fMin || f > fMax) continue;
-            const float y = (float) img.getY() + (float) img.getHeight() * (1.0f - std::log (f / fMin) / std::log (fMax / fMin));
+            const float y = freqToY (f, img);
             g.setColour (juce::Colours::white.withAlpha (0.12f));
             g.drawHorizontalLine ((int) y, (float) img.getX(), (float) img.getRight());
             g.setColour (theme::dim);
@@ -836,7 +1185,7 @@ void SpectrumPanel::paintSpectrogram (juce::Graphics& g, juce::Rectangle<int> r,
         i = juce::jlimit (0, n - 1, i);
         return (float) img.getX() + (float) img.getWidth() * ((float) (i + (cols - n)) + 0.5f) / (float) cols;
     };
-    const auto freqY = [&] (float f) { return (float) img.getY() + (float) img.getHeight() * (1.0f - std::log (juce::jlimit (fMin, fMax, f) / fMin) / std::log (fMax / fMin)); };
+    const auto freqY = [&] (float f) { return freqToY (f, img); };
 
     if (proc.uiBool ("regOn", false) && n > 1)
     {
@@ -913,7 +1262,7 @@ void SpectrumPanel::paintSpectrogram (juce::Graphics& g, juce::Rectangle<int> r,
     }
     if (img.contains (mx, my) && n > 1)
     {
-        const float f = (float) fMin * std::pow (fMax / fMin, 1.0f - (float) (my - img.getY()) / (float) img.getHeight());
+        const float f = yToFreq ((float) my, img);
         const int virt = (int) ((int64_t) (mx - img.getX()) * cols / std::max (1, img.getWidth()));
         const int col = juce::jlimit (0, n - 1, virt - (cols - n));
         const double gridHi = std::min (22000.0, fs * 0.49);
@@ -1061,30 +1410,68 @@ void SpectrumPanel::mouseExit (const juce::MouseEvent&) { mx = my = -1; proc.set
 
 void SpectrumPanel::mouseDown (const juce::MouseEvent& e)
 {
+    grabKeyboardFocus();
+    mx = e.x; my = e.y;
     const int m = getMode();
+    if (e.mods.isRightButtonDown() || e.mods.isMiddleButtonDown())
+    {
+        dragPan = true;
+        panX = (float) e.x; panY = (float) e.y;
+        pushNav();
+        return;
+    }
+    if (e.mods.isAltDown() && m == Spectrum)
+    {
+        placeMarker();
+        return;
+    }
     if (m >= SpecA && m <= SpecDelta && lastImgRect.contains (e.getPosition()) && ! lastColPos.empty())
     {
         const int n = (int) lastColPos.size();
         const int virt = (int) ((int64_t) (e.x - lastImgRect.getX()) * lastColsShown / std::max (1, lastImgRect.getWidth()));
         const int col = juce::jlimit (0, n - 1, virt - (lastColsShown - n));
         regAnchorT = lastColPos[(size_t) col];
-        const float fMin = fMinHz(), fMax = fMaxHz();
-        regAnchorF = fMin * std::pow (fMax / fMin, 1.0f - (float) (e.y - lastImgRect.getY()) / (float) lastImgRect.getHeight());
+        regAnchorF = yToFreq ((float) e.y, lastImgRect);
         dragRegion = true;
         proc.setUi ("regOn", false);
+        return;
+    }
+    if (m == Spectrum && plotArea().contains (e.getPosition()))
+    {
+        dragSelect = true;
+        selF0 = selF1 = xToFreq ((float) e.x);
+        selOn = false;
     }
 }
 
 void SpectrumPanel::mouseDrag (const juce::MouseEvent& e)
 {
     mx = e.x; my = e.y;
+    if (dragPan)
+    {
+        const auto r = plotArea();
+        const float dx = (float) e.x - panX, dy = (float) e.y - panY;
+        panX = (float) e.x; panY = (float) e.y;
+        if (! proc.uiBool (key ("lockh"), false) && r.getWidth() > 0)
+            panFrequency (-(double) dx / (double) r.getWidth());
+        const auto amp = ampArea();
+        if (! proc.uiBool (key ("lockv"), false) && amp.getHeight() > 0 && getMode() == Spectrum)
+            panAmplitude ((double) dy / (double) amp.getHeight() * (double) (dbHi() - dbLo()));
+        return;
+    }
+    if (dragSelect)
+    {
+        selF1 = xToFreq ((float) e.x);
+        selOn = std::abs (selF1 - selF0) > 1.0f;
+        repaint();
+        return;
+    }
     if (! dragRegion || lastColPos.empty()) return;
     const int n = (int) lastColPos.size();
     const int ex = juce::jlimit (lastImgRect.getX(), lastImgRect.getRight() - 1, e.x), ey = juce::jlimit (lastImgRect.getY(), lastImgRect.getBottom() - 1, e.y);
     const int virt = (int) ((int64_t) (ex - lastImgRect.getX()) * lastColsShown / std::max (1, lastImgRect.getWidth()));
     const int col = juce::jlimit (0, n - 1, virt - (lastColsShown - n));
-    const float fMin = fMinHz(), fMax = fMaxHz();
-    const float f = fMin * std::pow (fMax / fMin, 1.0f - (float) (ey - lastImgRect.getY()) / (float) lastImgRect.getHeight());
+    const float f = yToFreq ((float) ey, lastImgRect);
     const int64_t t = lastColPos[(size_t) col];
     proc.setUi ("regT0", (juce::int64) std::min (regAnchorT, t));
     proc.setUi ("regT1", (juce::int64) std::max (regAnchorT, t));
@@ -1097,14 +1484,17 @@ void SpectrumPanel::mouseUp (const juce::MouseEvent& e)
 {
     if (dragRegion && std::abs (e.getDistanceFromDragStartX()) < 4 && std::abs (e.getDistanceFromDragStartY()) < 4)
         proc.setUi ("regOn", false);           // a click only clears
+    if (dragSelect && std::abs (e.getDistanceFromDragStartX()) < 4)
+        selOn = false;
     dragRegion = false;
+    dragPan = false;
+    dragSelect = false;
 }
 
 void SpectrumPanel::mouseDoubleClick (const juce::MouseEvent&)
 {
     proc.setUi ("regOn", false);
-    proc.setUi (key ("fmin"), 20.0);
-    proc.setUi (key ("fmax"), std::min (20000.0, proc.core().sampleRate() * 0.49));
+    resetZoom();
 }
 
 void SpectrumPanel::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
@@ -1116,26 +1506,303 @@ void SpectrumPanel::mouseWheelMove (const juce::MouseEvent& e, const juce::Mouse
         else proc.setUi (key ("rot3d"), (double) juce::jlimit (0.0f, 1.0f, proc.uiFloat (key ("rot3d"), 0.35f) + w.deltaY * 0.3f));
         return;
     }
-    if (e.mods.isShiftDown())
+
+    const bool precise = e.mods.isCtrlDown() || e.mods.isCommandDown();
+    const double speed = precise ? 0.28 : 1.0;
+
+    if (std::abs (w.deltaX) > std::abs (w.deltaY) && ! proc.uiBool (key ("lockh"), false))
     {
-        const double f = std::exp (-(double) w.deltaY * 1.0);
-        if (m >= SpecA && m <= SpecDelta)
-            proc.setUi (key ("sgcols"), juce::jlimit (60, AnalysisCore::kSpecCols, (int) std::lround (proc.uiInt (key ("sgcols"), 600) * f)));
-        else
-            proc.setUi (key ("tfrange"), (double) juce::jlimit (3.0, 120.0, proc.uiFloat (key ("tfrange"), 24.0f) * f));
+        pushNav();
+        panFrequency ((double) w.deltaX * 0.35);
         return;
     }
-    // frequency zoom around the mouse
+
+    // Shift + wheel: frequency. Plain wheel: amplitude on the spectrum, frequency on the other views.
+    if (e.mods.isShiftDown() || m != Spectrum)
+    {
+        if (m >= SpecA && m <= SpecDelta && ! e.mods.isShiftDown())
+        {
+            // spectrogram wheel still zooms frequency, as before, unless Shift asks for time
+        }
+        if (e.mods.isShiftDown() && (m >= SpecA && m <= SpecDelta))
+        {
+            const double f = std::exp (-(double) w.deltaY * speed);
+            proc.setUi (key ("sgcols"), juce::jlimit (60, AnalysisCore::kSpecCols, (int) std::lround (proc.uiInt (key ("sgcols"), 600) * f)));
+            return;
+        }
+        if (e.mods.isShiftDown() && m != Spectrum && m < SpecA)
+        {
+            const double f = std::exp (-(double) w.deltaY * speed);
+            proc.setUi (key ("tfrange"), (double) juce::jlimit (3.0, 120.0, proc.uiFloat (key ("tfrange"), 24.0f) * f));
+            return;
+        }
+        const float anchorX = (m >= SpecA && m <= SpecDelta) ? (float) plotArea().getX() + (float) plotArea().getWidth() * (1.0f - (float) (e.y - plotArea().getY()) / (float) std::max (1, plotArea().getHeight()))
+                                                            : (float) e.x;
+        zoomFrequency (std::exp (-(double) w.deltaY * 1.2 * speed), anchorX);
+        return;
+    }
+
+    if (e.mods.isAltDown())
+    {
+        pushNav();
+        panAmplitude (-(double) w.deltaY * (double) (dbHi() - dbLo()) * 0.15);
+        return;
+    }
+    zoomAmplitude (std::exp (-(double) w.deltaY * 1.1 * speed), (float) e.y);
+}
+
+bool SpectrumPanel::keyPressed (const juce::KeyPress& k)
+{
+    const auto hit = [&] (const char* id, const char* def)
+    {
+        return k.getTextCharacter() != 0 && juce::String::charToString (k.getTextCharacter()).equalsIgnoreCase (shortcut (id, def));
+    };
+    if (k == juce::KeyPress::escapeKey) { selOn = false; proc.setUi ("regOn", false); repaint(); return true; }
+    if (k == juce::KeyPress::leftKey)  { pushNav(); panFrequency (-0.08); return true; }
+    if (k == juce::KeyPress::rightKey) { pushNav(); panFrequency (0.08); return true; }
+    if (k == juce::KeyPress::upKey)    { pushNav(); panAmplitude (0.08 * (dbHi() - dbLo())); return true; }
+    if (k == juce::KeyPress::downKey)  { pushNav(); panAmplitude (-0.08 * (dbHi() - dbLo())); return true; }
+    if (k.getModifiers().isCommandDown() && k.getKeyCode() == 'z')
+    {
+        if (k.getModifiers().isShiftDown()) redoNav(); else undoNav();
+        return true;
+    }
+    if (hit ("sc_in", "+") || k.getTextCharacter() == '=') { zoomFrequency (0.5, (float) plotArea().getCentreX()); return true; }
+    if (hit ("sc_out", "-")) { zoomFrequency (2.0, (float) plotArea().getCentreX()); return true; }
+    if (hit ("sc_fit", "f")) { fitAll(); return true; }
+    if (hit ("sc_sel", "z")) { zoomToSelection(); return true; }
+    return false;
+}
+
+// ================================================================== navigation
+SpectrumPanel::NavState SpectrumPanel::captureNav() const
+{
+    return { fMinHz(), fMaxHz(), dbLo(), dbHi(), proc.uiBool (key ("dbfixed"), false), logScale() };
+}
+
+void SpectrumPanel::pushNav()
+{
+    undoStack.push_back (captureNav());
+    if (undoStack.size() > 64) undoStack.erase (undoStack.begin());
+    redoStack.clear();
+}
+
+void SpectrumPanel::clampFrequency (double& f0, double& f1) const
+{
     const double fs = proc.core().sampleRate();
-    const double lo = std::log (fMinHz()), hi = std::log (fMaxHz());
-    const auto r = (m >= SpecA && m <= SpecDelta && ! lastImgRect.isEmpty()) ? lastImgRect : plotArea();
-    const double fracX = juce::jlimit (0.0, 1.0, (double) (e.x - r.getX()) / (double) std::max (1, r.getWidth()));
-    const double frac = (m >= SpecA && m <= SpecDelta) ? 1.0 - juce::jlimit (0.0, 1.0, (double) (e.y - r.getY()) / (double) std::max (1, r.getHeight())) : fracX;
-    const double anchor = lo + (hi - lo) * frac;
-    const double factor = std::exp (-(double) w.deltaY * 1.2);
-    const double span = juce::jlimit (std::log (1.5), std::log (fs * 0.49 / 5.0), (hi - lo) * factor);
-    const double nlo = anchor - span * frac;
-    proc.setUi (key ("fmin"), (double) juce::jlimit (5.0, fs * 0.49 - 10.0, std::exp (nlo)));
-    proc.setUi (key ("fmax"), (double) juce::jlimit (30.0, fs * 0.49, std::exp (nlo + span)));
+    const double ny = fs * 0.49;
+    if (f1 < f0) std::swap (f0, f1);
+    f0 = juce::jlimit (5.0, ny - 20.0, f0);
+    f1 = juce::jlimit (f0 + (logScale() ? f0 * 0.05 : 20.0), ny, f1);
+}
+
+void SpectrumPanel::applyRange (float f0, float f1, float d0, float d1, bool fixedDb)
+{
+    double a = f0, b = f1;
+    clampFrequency (a, b);
+    proc.setUi (key ("fmin"), a);
+    proc.setUi (key ("fmax"), b);
+    proc.setUi (key ("dblo"), (double) d0);
+    proc.setUi (key ("dbhi"), (double) std::max (d1, d0 + 1.0f));
+    proc.setUi (key ("dbfixed"), fixedDb);
+    syncRangeEditors();
+    repaint();
+}
+
+void SpectrumPanel::zoomFrequency (double factor, float anchorX)
+{
+    if (proc.uiBool (key ("lockh"), false)) return;
+    pushNav();
+    const auto r = plotArea();
+    const double frac = juce::jlimit (0.0, 1.0, (double) (anchorX - (float) r.getX()) / (double) std::max (1, r.getWidth()));
+    double f0 = fMinHz(), f1 = fMaxHz();
+    if (logScale())
+    {
+        const double lo = std::log (f0), hi = std::log (f1);
+        const double anchor = lo + (hi - lo) * frac;
+        const double span = juce::jlimit (std::log (1.05), std::log (proc.core().sampleRate() * 0.49 / 5.0), (hi - lo) * factor);
+        f0 = std::exp (anchor - span * frac);
+        f1 = std::exp (anchor - span * frac + span);
+    }
+    else
+    {
+        const double anchor = f0 + (f1 - f0) * frac;
+        const double span = (f1 - f0) * factor;
+        f0 = anchor - span * frac;
+        f1 = f0 + span;
+    }
+    clampFrequency (f0, f1);
+    proc.setUi (key ("fmin"), f0);
+    proc.setUi (key ("fmax"), f1);
+    syncRangeEditors();
+    repaint();
+}
+
+void SpectrumPanel::zoomAmplitude (double factor, float anchorY)
+{
+    if (proc.uiBool (key ("lockv"), false) || getMode() != Spectrum) return;
+    pushNav();
+    const auto r = ampArea();
+    const float hi = dbHi(), lo = dbLo();
+    const float frac = juce::jlimit (0.0f, 1.0f, ((float) r.getBottom() - anchorY) / (float) std::max (1, r.getHeight()));
+    const float anchor = lo + frac * (hi - lo);
+    const float range = juce::jlimit (3.0f, 200.0f, (hi - lo) * (float) factor);
+    const float nlo = anchor - frac * range;
+    applyRange (fMinHz(), fMaxHz(), nlo, nlo + range, true);
+}
+
+void SpectrumPanel::panFrequency (double fraction)
+{
+    if (proc.uiBool (key ("lockh"), false)) return;
+    double f0 = fMinHz(), f1 = fMaxHz();
+    if (logScale())
+    {
+        const double span = std::log (f1 / f0);
+        f0 *= std::exp (span * fraction);
+        f1 *= std::exp (span * fraction);
+    }
+    else
+    {
+        const double span = f1 - f0;
+        f0 += span * fraction;
+        f1 += span * fraction;
+    }
+    clampFrequency (f0, f1);
+    proc.setUi (key ("fmin"), f0);
+    proc.setUi (key ("fmax"), f1);
+    syncRangeEditors();
+    repaint();
+}
+
+void SpectrumPanel::panAmplitude (double db)
+{
+    if (proc.uiBool (key ("lockv"), false) || getMode() != Spectrum) return;
+    applyRange (fMinHz(), fMaxHz(), dbLo() + (float) db, dbHi() + (float) db, true);
+}
+
+void SpectrumPanel::fitAll()
+{
+    pushNav();
+    const double fs = proc.core().sampleRate();
+    applyRange (20.0f, (float) std::min (20000.0, fs * 0.49), -110.0f, 0.0f, false);
+    proc.setUi (key ("dbfixed"), false);
+}
+
+void SpectrumPanel::resetZoom()
+{
+    fitAll();
+    selOn = false;
+}
+
+void SpectrumPanel::zoomToSelection()
+{
+    if (! selOn) return;
+    pushNav();
+    applyRange (selectionLo(), selectionHi(), dbLo(), dbHi(), proc.uiBool (key ("dbfixed"), false));
+    selOn = false;
+}
+
+void SpectrumPanel::fitSelection()
+{
+    zoomToSelection();
+    autoScale();
+}
+
+void SpectrumPanel::autoScale()
+{
+    const auto snap = proc.core().getSnapshot();
+    if (snap == nullptr || snap->spectrum == nullptr) { fitAll(); return; }
+    pushNav();
+    const bool sA = proc.uiBool (key ("a"), true), sB = proc.uiBool (key ("b"), true);
+    float hi = -200.0f, lo = 0.0f;
+    const double binHz = snap->spectrum->binHz;
+    const auto consider = [&] (const std::vector<float>& db)
+    {
+        for (int k = 1; k < (int) db.size(); ++k)
+        {
+            const float f = (float) (k * binHz);
+            if (f < fMinHz() || f > fMaxHz()) continue;
+            hi = std::max (hi, db[(size_t) k]);
+            if (db[(size_t) k] > -140.0f) lo = std::min (lo, db[(size_t) k]);
+        }
+    };
+    if (sA || ! sB) consider (snap->spectrum->dbA);
+    if (sB) consider (snap->spectrum->dbB);
+    if (hi < lo + 6.0f) { hi = 0.0f; lo = -110.0f; }
+    applyRange (fMinHz(), fMaxHz(), lo - 6.0f, hi + 6.0f, true);
+}
+
+void SpectrumPanel::undoNav()
+{
+    if (undoStack.empty()) return;
+    redoStack.push_back (captureNav());
+    const auto s = undoStack.back();
+    undoStack.pop_back();
+    proc.setUi (key ("log"), s.log);
+    applyRange (s.fmin, s.fmax, s.dblo, s.dbhi, s.fixed);
+}
+
+void SpectrumPanel::redoNav()
+{
+    if (redoStack.empty()) return;
+    undoStack.push_back (captureNav());
+    const auto s = redoStack.back();
+    redoStack.pop_back();
+    proc.setUi (key ("log"), s.log);
+    applyRange (s.fmin, s.fmax, s.dblo, s.dbhi, s.fixed);
+}
+
+void SpectrumPanel::saveView (int slot)
+{
+    const auto s = captureNav();
+    const juce::String p = key ("view" + juce::String (slot) + "_");
+    proc.setUi (p + "fmin", (double) s.fmin);
+    proc.setUi (p + "fmax", (double) s.fmax);
+    proc.setUi (p + "dblo", (double) s.dblo);
+    proc.setUi (p + "dbhi", (double) s.dbhi);
+    proc.setUi (p + "fixed", s.fixed);
+    proc.setUi (p + "log", s.log);
+    proc.setUi (p + "ok", true);
+}
+
+void SpectrumPanel::recallView (int slot)
+{
+    const juce::String p = key ("view" + juce::String (slot) + "_");
+    if (! proc.uiBool (p + "ok", false)) return;
+    pushNav();
+    proc.setUi (key ("log"), proc.uiBool (p + "log", true));
+    applyRange (proc.uiFloat (p + "fmin", 20.0f), proc.uiFloat (p + "fmax", 20000.0f),
+                proc.uiFloat (p + "dblo", -110.0f), proc.uiFloat (p + "dbhi", 0.0f),
+                proc.uiBool (p + "fixed", false));
+}
+
+void SpectrumPanel::placeMarker()
+{
+    const auto r = ampArea();
+    if (! r.contains (mx, my) || getMode() != Spectrum) return;
+    const float f = xToFreq ((float) mx);
+    const float db = yToDb ((float) my, r);
+    auto marks = proc.uiString (key ("marks"), {});
+    juce::StringArray parts;
+    parts.addTokens (marks, ";", "");
+    parts.removeEmptyStrings();
+    if (parts.size() >= 8) parts.remove (0);
+    parts.add (juce::String (f, 2) + ":" + juce::String (db, 2));
+    proc.setUi (key ("marks"), parts.joinIntoString (";"));
+    repaint();
+}
+
+juce::String SpectrumPanel::shortcut (const char* id, const char* def) const
+{
+    return proc.uiString (id, def);
+}
+
+void SpectrumPanel::syncRangeEditors()
+{
+    fMinEdit.setText (juce::String (fMinHz(), 1), juce::dontSendNotification);
+    fMaxEdit.setText (juce::String (fMaxHz(), 1), juce::dontSendNotification);
+    dbMinEdit.setText (juce::String (dbLo(), 1), juce::dontSendNotification);
+    dbMaxEdit.setText (juce::String (dbHi(), 1), juce::dontSendNotification);
+    gridEdit.setText (juce::String (juce::jlimit (1, 3, proc.uiInt (key ("grid"), 2))), juce::dontSendNotification);
 }
 } // namespace chouan

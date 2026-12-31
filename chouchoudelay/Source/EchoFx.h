@@ -5,6 +5,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "SpectralRegions.h"
 #include <array>
 #include <memory>
 #include <vector>
@@ -57,6 +58,7 @@ private:
     struct ChannelState
     {
         std::vector<float> inputFifo, ola, outFifo, fftData, window, smoothedMag, dryDelay;
+        chouchou_spectral::Regions regions;
         int writePos = 0, outRead = 0, outAvailable = 0, dryWrite = 0;
     };
 
@@ -69,7 +71,8 @@ private:
     std::vector<ChannelState> channels;
     int fftOrder = 9, fftSize = 512, hopSize = 128;
     double sampleRate = 48000.0;
-    float agCoeff = 0.01f, inPower = 1.0e-8f, wetPower = 1.0e-8f;
+    float agCoeff = 0.01f, agGainCoeff = 0.01f, agGain = 1.0f;
+    float inPower = 1.0e-8f, wetPower = 1.0e-8f;
 };
 
 //==============================================================================
@@ -89,6 +92,7 @@ private:
     {
         std::vector<float> inputFifo, ola, outFifo, fftData, window, boostGain, grGain, dryDelay;
         std::vector<int> boostDelayHops, grDelayHops;
+        chouchou_spectral::Regions regions;
         int writePos = 0, outRead = 0, outAvailable = 0, dryWrite = 0;
     };
 
@@ -115,7 +119,8 @@ private:
     std::vector<ChannelState> channels;
     int fftOrder = 9, fftSize = 512, hopSize = 128;
     double sampleRate = 48000.0;
-    float agCoeff = 0.01f, inPower = 1.0e-8f, wetPower = 1.0e-8f;
+    float agCoeff = 0.01f, agGainCoeff = 0.01f, agGain = 1.0f;
+    float inPower = 1.0e-8f, wetPower = 1.0e-8f;
 };
 
 //==============================================================================

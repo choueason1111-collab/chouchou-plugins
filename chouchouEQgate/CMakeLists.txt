@@ -30,6 +30,8 @@ target_sources(chouchouEQGate
         Source/PluginEditor.cpp)
 
 chouchou_plugin_defaults(chouchouEQGate)
+# Gate 1 uses the same peak-region gate as Gate 2, so a partial is not split
+# across bins that would otherwise receive different gains.
 
 target_link_libraries(chouchouEQGate
     PRIVATE
@@ -76,26 +78,28 @@ target_link_libraries(chouchouEQGate2
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-# ---- Self-test (links Gate2 product macros) ----
+# ---- Self-tests (link Gate2 product macros) ----
 if(CHOUCHOU_BUILD_TESTS)
-    juce_add_console_app(GateSelfTest PRODUCT_NAME "GateSelfTest")
-    juce_generate_juce_header(GateSelfTest)
-    target_sources(GateSelfTest
-        PRIVATE
-            Tools/GateSelfTest/main.cpp
-            Source/PluginProcessor.cpp
-            Source/PluginEditor.cpp)
-    target_include_directories(GateSelfTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
-    target_compile_definitions(GateSelfTest
-        PRIVATE
-            JucePlugin_Name="chouchouEQGate2"
-            JUCE_WEB_BROWSER=0
-            JUCE_USE_CURL=0
-            JUCE_MODAL_LOOPS_PERMITTED=1)
-    target_link_libraries(GateSelfTest
-        PRIVATE
-            juce::juce_audio_utils
-            juce::juce_dsp
-            juce::juce_recommended_config_flags
-            juce::juce_recommended_warning_flags)
+    foreach(testName IN ITEMS GateSelfTest GateDistortionSelfTest)
+        juce_add_console_app(${testName} PRODUCT_NAME "${testName}")
+        juce_generate_juce_header(${testName})
+        target_sources(${testName}
+            PRIVATE
+                Tools/${testName}/main.cpp
+                Source/PluginProcessor.cpp
+                Source/PluginEditor.cpp)
+        target_include_directories(${testName} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+        target_compile_definitions(${testName}
+            PRIVATE
+                JucePlugin_Name="chouchouEQGate2"
+                JUCE_WEB_BROWSER=0
+                JUCE_USE_CURL=0
+                JUCE_MODAL_LOOPS_PERMITTED=1)
+        target_link_libraries(${testName}
+            PRIVATE
+                juce::juce_audio_utils
+                juce::juce_dsp
+                juce::juce_recommended_config_flags
+                juce::juce_recommended_warning_flags)
+    endforeach()
 endif()

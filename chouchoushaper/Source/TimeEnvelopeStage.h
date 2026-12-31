@@ -14,6 +14,8 @@
 
 #include "EnvelopeCore.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <vector>
 
 struct TimeStageParams
@@ -42,12 +44,16 @@ public:
         sr = sampleRate;
         followers.assign ((size_t) std::max (1, numChannels), {});
         gains.assign (followers.size(), 1.0f);
+        detectors.assign (followers.size(), {});
+        detectCoeff = (float) std::exp (-1.0 / (kDetectSeconds * std::max (1.0, sampleRate)));
     }
 
     void reset() noexcept
     {
         for (auto& f : followers) f.reset();
         std::fill (gains.begin(), gains.end(), 1.0f);
+        for (auto& d : detectors)
+            d.fill (0.0f);
     }
 
     /** Smallest / largest applied gain (dB) over the last process() call. */
@@ -119,6 +125,7 @@ public:
                 float pw = 0.0f;
                 for (int c = 0; c < numDetChannels; ++c)
                     pw = std::max (pw, det[c][i] * det[c][i]);
+                pw = smoothPower (detectors[0], pw);
 
                 f.push (pw, cF, cS);
                 smooth (g, targetGain (f, trace != nullptr, i));
@@ -147,7 +154,7 @@ public:
 
                 for (int i = 0; i < numSamples; ++i)
                 {
-                    f.push (d[i] * d[i], cF, cS);
+                    f.push (smoothPower (detectors[(size_t) c], d[i] * d[i]), cF, cS);
                     smooth (g, targetGain (f, traced, i));
                     const float applied = 1.0f + p.mix * (g - 1.0f);
                     traceApplied (traced, i, applied);
@@ -180,7 +187,7 @@ public:
         {
             const float* d = det[std::min (c, numDetChannels - 1)];
             for (int i = 0; i < numSamples; ++i)
-                followers[(size_t) c].push (d[i] * d[i], cF, cS);
+                followers[(size_t) c].push (smoothPower (detectors[(size_t) c], d[i] * d[i]), cF, cS);
             gains[(size_t) c] = 1.0f;
         }
 
@@ -189,9 +196,25 @@ public:
 
 private:
     static constexpr float kPowerEps = 1.0e-10f; // -100 dBFS
+    static constexpr int kDetectStages = 8;
+    // Short enough to leave the 10 ms contour follower in charge of attacks,
+    // long enough that a steady tone's power ripple does not modulate the gain.
+    static constexpr double kDetectSeconds = 0.006;
+
+    float smoothPower (std::array<float, kDetectStages>& stage, float power) const noexcept
+    {
+        for (auto& s : stage)
+        {
+            s = detectCoeff * s + (1.0f - detectCoeff) * power;
+            power = s;
+        }
+        return power;
+    }
 
     double sr = 44100.0;
+    float detectCoeff = 0.0f;
     std::vector<chouchou::env::FollowerPair> followers;
     std::vector<float> gains;
+    std::vector<std::array<float, kDetectStages>> detectors;
     float lastMinDb = 0.0f, lastMaxDb = 0.0f;
 };

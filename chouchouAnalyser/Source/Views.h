@@ -154,6 +154,8 @@ public:
     // ruler ticks for a viewport: x is in plot pixels, labels carry enough decimals to tell neighbours apart
     static std::vector<Tick> rulerTicks (const WaveViewport& vp, double fs, int widthPx);
     void fitAll();
+    void fitHf();                                      // display gain so the visible HF peak fills the HF lane
+    double hfGain() const;
     bool followOn() const;
     void setSelection (int64_t a, int64_t b);          // timeline samples
     bool getSelection (int64_t& a, int64_t& b) const;
@@ -173,7 +175,7 @@ private:
     int64_t playhead() const;
     void drawLane (juce::Graphics&, juce::Rectangle<int> r, const juce::String& label,
                    const std::vector<std::array<int, 4>>& traces, int stream, const std::vector<Event>& ev,
-                   const std::vector<ZcrFrame>& zcr, double fs);
+                   const std::vector<ZcrFrame>& zcr, double fs, bool hfDetail, double hfCutoffHz);
 
     void computeTarget();                              // state (span / end / follow) -> tvp
     Proc& proc;
@@ -194,9 +196,10 @@ private:
     int mouseX = -1, mouseY = -1;
     int toolbarH = 52;
 
-    UiToggle follow, dbScale, stack, showA, showB, showRaw, showAl, showClip, showTrans, showSil, showZcr;
-    UiCombo chan, fader;                               // fader: 0 = post-fader (after trim / polarity), 1 = pre-fader
+    UiToggle follow, dbScale, stack, showA, showB, showRaw, showAl, showClip, showTrans, showSil, showZcr, showHf;
+    UiCombo chan, fader, hfCut;                        // fader: 0 = post-fader (after trim / polarity), 1 = pre-fader
     juce::TextButton zoomIn { "+" }, zoomOut { "-" }, vIn { "V+" }, vOut { "V-" }, vReset { "V1" }, fit { "Fit" }, clearSel { "Clear In/Out" }, loopSel { "Loop > In/Out" };
+    juce::TextButton hfFit { "HF fit" }, hfIn { "HF+" }, hfOut { "HF-" };
 };
 
 // ------------------------------------------------------------------ spectrum / transfer function / spectrogram view
@@ -217,6 +220,7 @@ public:
     void mouseExit (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
 
     int getMode() const;
     void setMode (int m);
@@ -226,6 +230,27 @@ public:
     juce::Image renderSpectrogram (int kind, int width, int height, float fMin, float fMax, int cols);
     juce::Rectangle<int> plotArea() const;
 
+    bool logScale() const;
+    float dbHi() const;
+    float dbLo() const;
+    void zoomFrequency (double factor, float anchorX);
+    void zoomAmplitude (double factor, float anchorY);
+    void panFrequency (double fraction);
+    void panAmplitude (double db);
+    void fitAll();
+    void resetZoom();
+    void zoomToSelection();
+    void fitSelection();
+    void autoScale();
+    void undoNav();
+    void redoNav();
+    void saveView (int slot);
+    void recallView (int slot);
+    bool hasSelection() const { return selOn; }
+    float selectionLo() const { return std::min (selF0, selF1); }
+    float selectionHi() const { return std::max (selF0, selF1); }
+    juce::String analysisText();
+
 private:
     void timerCallback() override;
     juce::String key (const juce::String& k) const { return prefix + "_" + k; }
@@ -233,6 +258,16 @@ private:
     float fMaxHz() const;
     float xToFreq (float x) const;
     float freqToX (float f) const;
+    float yToFreq (float y, juce::Rectangle<int> img) const;
+    float freqToY (float f, juce::Rectangle<int> img) const;
+    float yToDb (float y, juce::Rectangle<int> plot) const;
+    juce::Rectangle<int> ampArea() const;
+    void pushNav();
+    void applyRange (float f0, float f1, float d0, float d1, bool fixedDb);
+    void clampFrequency (double& f0, double& f1) const;
+    void syncRangeEditors();
+    void placeMarker();
+    juce::String shortcut (const char* id, const char* def) const;
     DisplaySettings displayFor (const juce::String& set) const;
     float autoPeak (const std::shared_ptr<const SpectrumSnapshot>& s, int kind) const;
 
@@ -250,8 +285,16 @@ private:
     int mx = -1, my = -1;
     int toolbarH = 28;
     bool dragRegion = false;
+    bool dragPan = false, dragSelect = false;
+    float panX = 0.0f, panY = 0.0f;
+    bool selOn = false;
+    float selF0 = 0.0f, selF1 = 0.0f;
+    struct NavState { float fmin = 20.0f, fmax = 20000.0f, dblo = -110.0f, dbhi = 0.0f; bool fixed = false, log = true; };
+    std::vector<NavState> undoStack, redoStack;
+    NavState captureNav() const;
     int64_t regAnchorT = 0;
     float regAnchorF = 0.0f;
+    juce::Rectangle<int> lastMain;
     // geometry / data of the last painted spectrogram (for the cursor)
     juce::Rectangle<int> lastImgRect;
     std::vector<int64_t> lastColPos;
@@ -264,8 +307,20 @@ private:
 
     UiCombo mode;
     UiToggle showA, showB, showDelta, peaks, hold, avg, mx_, refs, fill, harm, unwrap, lr;
+    UiToggle logBtn, autoBtn, lockH, lockV, hideBar;
     juce::TextButton fDown { "F-" }, fUp { "F+" }, tDown { "T-" }, tUp { "T+" }, reset { "Reset" };
+    juce::TextButton fit { "Fit" }, undoBtn { "Undo" }, redoBtn { "Redo" }, zoomSel { "Zoom sel" }, fitSel { "Fit sel" };
+    juce::TextButton markBtn { "Mark" }, saveViewBtn { "Save" }, view1 { "V1" }, view2 { "V2" }, view3 { "V3" };
+    juce::TextEditor fMinEdit, fMaxEdit, dbMinEdit, dbMaxEdit, goEdit, gridEdit;
+    juce::Label analysis;
+    void refreshAnalysis();
 };
+
+inline juce::String SpectrumPanel::analysisText()
+{
+    refreshAnalysis();
+    return analysis.getText();
+}
 
 // ------------------------------------------------------------------ measurement table
 class MeasurePanel : public juce::Component, private juce::Timer

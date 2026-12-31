@@ -178,7 +178,7 @@ juce::dsp::FFT& NewProjectAudioProcessor::currentFft() noexcept
     }
 }
 
-juce::dsp::WindowingFunction<float>& NewProjectAudioProcessor::currentHann() noexcept
+PeriodicHann& NewProjectAudioProcessor::currentHann() noexcept
 {
     switch (fftOrder)
     {
@@ -379,7 +379,7 @@ void NewProjectAudioProcessor::processOneFrame (Chan& c,
     for (int i = 0; i < size; ++i)
         c.frame[(size_t) i] = c.inRing[(size_t) wrapi (c.writePos + i, size)];
 
-    hann.multiplyWithWindowingTable (c.frame.data(), (size_t) size);
+    hann.multiplyWithWindowingTable (c.frame.data(), size);
 
     std::fill_n (c.spectrum.begin(), (size_t) (size * 2), 0.0f);
     std::copy_n (c.frame.begin(), (size_t) size, c.spectrum.begin());
@@ -392,7 +392,7 @@ void NewProjectAudioProcessor::processOneFrame (Chan& c,
     for (int i = 0; i < size; ++i)
         c.frame[(size_t) i] = c.spectrum[(size_t) i];
 
-    hann.multiplyWithWindowingTable (c.frame.data(), (size_t) size);
+    hann.multiplyWithWindowingTable (c.frame.data(), size);
 
     for (int i = 0; i < size; ++i)
         c.outRing[(size_t) wrapi (c.writePos + i, size)] += c.frame[(size_t) i] * olaGain;

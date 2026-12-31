@@ -90,6 +90,9 @@ int main()
     NewProjectAudioProcessor proc;
     proc.prepareToPlay (sr, bs);
     proc.applyFftSizeFromParameterLocked (true);
+    setParam (proc, "expknee", 0.0f);
+    setParam (proc, "compknee", 0.0f);
+    setParam (proc, "bands", 0.0f);
 
     juce::AudioBuffer<float> buf (2, bs);
     const float quiet = juce::Decibels::decibelsToGain (-30.0f);
@@ -111,6 +114,9 @@ int main()
         setParam (proc, "boostspeed", 100.0f);   // instant ramp once delay ends
         setParam (proc, "boostrel", 50.0f);
         setParam (proc, "boostatk", 80.0f);      // ~80ms wait
+        setParam (proc, "expknee", 0.0f);
+        setParam (proc, "compknee", 0.0f);
+        setParam (proc, "bands", 0.0f);
 
         proc.reset();
         flush (proc, buf);

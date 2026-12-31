@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "PeriodicHann.h"
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -122,10 +123,10 @@ private:
     juce::dsp::FFT fft1024 { 10 };
     juce::dsp::FFT fft2048 { 11 };
     juce::dsp::FFT fft4096 { 12 };
-    juce::dsp::WindowingFunction<float> hann512  { 512,  juce::dsp::WindowingFunction<float>::hann };
-    juce::dsp::WindowingFunction<float> hann1024 { 1024, juce::dsp::WindowingFunction<float>::hann };
-    juce::dsp::WindowingFunction<float> hann2048 { 2048, juce::dsp::WindowingFunction<float>::hann };
-    juce::dsp::WindowingFunction<float> hann4096 { 4096, juce::dsp::WindowingFunction<float>::hann };
+    PeriodicHann hann512  { 512 };
+    PeriodicHann hann1024 { 1024 };
+    PeriodicHann hann2048 { 2048 };
+    PeriodicHann hann4096 { 4096 };
 
     int fftOrder = 10, fftSize = 1024, hopSize = 256, nBins = 513;
     int dryDelayLength = 1024;
@@ -153,7 +154,7 @@ private:
     std::atomic<int> analysisHops { 0 };
 
     juce::dsp::FFT& currentFft() noexcept;
-    juce::dsp::WindowingFunction<float>& currentHann() noexcept;
+    PeriodicHann& currentHann() noexcept;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChouchouFFTEQAudioProcessor)
 };

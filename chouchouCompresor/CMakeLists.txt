@@ -40,7 +40,7 @@ target_link_libraries(chouchouCompressor
         juce::juce_recommended_warning_flags)
 
 if(CHOUCHOU_BUILD_TESTS)
-    foreach(testName IN ITEMS StageSelfTest BallisticsSelfTest LatencySelfTest)
+    foreach(testName IN ITEMS StageSelfTest BallisticsSelfTest LatencySelfTest DistortionSelfTest)
         juce_add_console_app(${testName} PRODUCT_NAME "${testName}")
         juce_generate_juce_header(${testName})
         target_sources(${testName}
